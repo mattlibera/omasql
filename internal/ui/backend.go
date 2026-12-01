@@ -26,6 +26,7 @@ type Session interface {
 	RunAll(ctx context.Context, src string) ([]db.Result, error)
 	SchemaColumns(ctx context.Context, database string) (map[string][]string, error)
 	Log() []db.LogEntry
+	ApplyChanges(ctx context.Context, stmts []db.Statement) error
 	Close() error
 }
 

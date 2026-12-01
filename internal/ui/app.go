@@ -50,6 +50,11 @@ const (
 	modalConfirmSQL
 	modalConfirmDelete
 	modalLog
+	modalCellEdit
+	modalCommit
+	modalConfirmDiscard
+	modalConfirmQuit
+	modalMenu
 )
 
 const previewDelay = 120 * time.Millisecond
@@ -97,6 +102,14 @@ type Model struct {
 	confirm    *pendingRun
 	confirmDel *store.SavedQuery
 	schema     *schemaInfo
+
+	flash       string // one-shot footer message, cleared on the next key
+	editTarget  cellTarget
+	commitStmts []db.Statement
+	committing  bool
+	menuTitle   string
+	menuItems   []menuItem
+	menuList    listPanel
 
 	modal       modalKind
 	modalText   string
@@ -435,6 +448,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case queryDoneMsg:
 		return m.onQueryDone(msg)
 
+	case commitDoneMsg:
+		return m.onCommitDone(msg)
+
+	case cellEditDoneMsg:
+		return m.onCellEditDone(msg), nil
+
 	case listsMsg:
 		m.applyLists(msg)
 		return m, nil
@@ -478,8 +497,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) usesInput() bool {
 	switch m.modal {
-	case modalCommand, modalSaveName:
+	case modalCommand, modalSaveName, modalCellEdit:
 		return true
+	case modalCommit:
+		return m.confirmTarget() != ""
 	case modalConfirmSQL:
 		return m.confirm != nil && m.confirm.target != ""
 	}
@@ -593,7 +614,13 @@ func (m *Model) openSelectedTable() tea.Cmd {
 	if m.grid.table == t.Name && m.grid.db == m.database && m.grid.err == nil {
 		return nil
 	}
+	if n := m.grid.pending(); n > 0 {
+		m.flash = m.st.Error.Render(fmt.Sprintf("%d staged changes on %s — commit (%s) or discard (%s) before switching tables",
+			n, m.grid.table, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard")))
+		return nil
+	}
 	m.grid.reset(m.database, t.Name, t.ApproxRows)
+	m.grid.kind = t.Kind
 	return loadCols(m.sess, m.grid.seq, m.database, t.Name)
 }
 
@@ -641,6 +668,7 @@ func (m *Model) focusedList() *listPanel {
 
 func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
+	m.flash = ""
 	if key == "ctrl+c" && m.q.running && m.q.cancel != nil {
 		m.q.cancel()
 		return m, nil
@@ -682,7 +710,15 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.focus == panelMain {
 		g := m.activeGrid()
+		if mm, cmd, ok := m.gridEdit(a); ok {
+			return mm, cmd
+		}
+		g = m.activeGrid()
 		if kind, fetch := g.action(a); fetch {
+			if !g.static && g.pending() > 0 {
+				return m.flashErr(fmt.Sprintf("%d staged changes — commit (%s) or discard (%s) before paging",
+					g.pending(), m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
+			}
 			if g.static && m.mainTab == mainQuery && len(m.q.results) > 1 {
 				switch kind {
 				case pageNext:
@@ -722,9 +758,23 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m.universalAction(a)
 }
 
+// guarded actions would throw away staged grid edits.
+var guarded = map[string]bool{"switch_db": true, "refresh": true}
+
 func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
+	if (a == "connect" || a == "enter") && m.focus == panelConns && m.grid.pending() > 0 {
+		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit or discard them before switching connection", m.grid.pending(), m.grid.table)), nil
+	}
+	if guarded[a] && m.grid.pending() > 0 && !(a == "refresh" && m.focus != panelTables && m.focus != panelMain) {
+		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit (%s) or discard (%s) first",
+			m.grid.pending(), m.grid.table, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
+	}
 	switch a {
 	case "quit":
+		if m.grid.pending() > 0 {
+			m.modal = modalConfirmQuit
+			return m, nil
+		}
 		if m.q.cancel != nil {
 			m.q.cancel()
 		}
@@ -914,6 +964,109 @@ func (m Model) editConfig() tea.Cmd {
 func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	switch m.modal {
+	case modalMenu:
+		l := &m.menuList
+		switch key {
+		case "j", "down":
+			l.move(1)
+		case "k", "up":
+			l.move(-1)
+		case "esc", "q":
+			m.modal = modalNone
+		case "enter":
+			m.modal = modalNone
+			if i := l.selected(); i >= 0 {
+				return m.menuItems[i].act(m)
+			}
+		default:
+			for _, it := range m.menuItems {
+				if it.key == key {
+					m.modal = modalNone
+					return it.act(m)
+				}
+			}
+		}
+		return m, nil
+	case modalCellEdit:
+		switch key {
+		case "esc":
+			m.modal = modalNone
+			m.input.Blur()
+		case "enter", "ctrl+n":
+			m.modal = modalNone
+			m.input.Blur()
+			t := m.editTarget
+			if t.seq != m.grid.seq {
+				return m, nil
+			}
+			v := db.Value{Raw: []byte(m.input.Value())}
+			if key == "ctrl+n" {
+				if !m.grid.cols[t.col].Nullable && !m.grid.newRow[t.row] {
+					return m.flashErr(m.grid.cols[t.col].Name + " is NOT NULL"), nil
+				}
+				v = db.Value{Null: true}
+			}
+			m.grid.setCell(t.row, t.col, v)
+		default:
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(k)
+			return m, cmd
+		}
+		return m, nil
+	case modalCommit:
+		if t := m.confirmTarget(); t != "" {
+			switch key {
+			case "esc":
+				m.modal, m.commitStmts = modalNone, nil
+				m.input.Blur()
+			case "enter":
+				m.modal = modalNone
+				m.input.Blur()
+				if m.input.Value() != t {
+					m.commitStmts = nil
+					return m.flashErr("not committed: confirmation did not match " + t), nil
+				}
+				return m.applyCommit()
+			case "j", "k":
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(k)
+				return m, cmd
+			default:
+				var cmd tea.Cmd
+				m.input, cmd = m.input.Update(k)
+				return m, cmd
+			}
+			return m, nil
+		}
+		switch key {
+		case "y", "enter", "c":
+			m.modal = modalNone
+			return m.applyCommit()
+		case "j", "down":
+			m.modalScroll++
+		case "k", "up":
+			m.modalScroll = max(0, m.modalScroll-1)
+		default:
+			m.modal, m.commitStmts = modalNone, nil
+		}
+		return m, nil
+	case modalConfirmDiscard:
+		m.modal = modalNone
+		if key == "y" {
+			n := m.grid.originalLen()
+			m.grid.clearStage()
+			m.grid.rows = m.grid.rows[:n]
+			m.grid.cur = min(m.grid.cur, max(0, len(m.grid.rows)-1))
+			m.flash = m.st.Muted.Render("discarded staged changes")
+		}
+		return m, nil
+	case modalConfirmQuit:
+		m.modal = modalNone
+		if key == "y" {
+			m.grid.clearStage()
+			return m.universalAction("quit")
+		}
+		return m, nil
 	case modalLog:
 		switch key {
 		case "j", "down":
@@ -1154,14 +1307,18 @@ func (m Model) footerLine() string {
 		case m.mainTab == mainQuery:
 			hints = []hint{{"record", "record"}, {"switch_pane", "editor"}, {"back", "back"}}
 		default:
-			hints = []hint{{"page_next", "next page"}, {"page_prev", "prev page"}, {"record", "record"}, {"back", "back"}}
+			hints = []hint{{"edit_cell", "edit"}, {"new_row", "new row"}, {"delete_row", "delete"}, {"copy", "copy"}, {"menu", "menu"}}
+			if n := m.grid.pending(); n > 0 {
+				hints = append([]hint{{"commit", fmt.Sprintf("commit %d", n)}, {"undo_change", "undo"}, {"discard", "discard"}}, hints...)
+			}
+			hints = append(hints, hint{"back", "back"})
 		}
 		hints = append(hints, hint{"next_tab", "data/query"})
 	}
 	if m.focus != panelMain {
 		hints = append(hints, hint{"next_panel", "panel"}, hint{"enter", "enter"})
 	}
-	if m.focus == panelMain && m.mainTab == mainQuery && !m.q.focusResults {
+	if m.focus == panelMain {
 		hints = append(hints, hint{"help", "keys"})
 	} else {
 		hints = append(hints, hint{"command", "sql"}, hint{"log", "log"}, hint{"help", "keys"}, hint{"quit", "quit"})
@@ -1176,6 +1333,12 @@ func (m Model) footerLine() string {
 	}
 	if m.q.running {
 		parts = append([]string{m.st.Error.Render("● running — ctrl+c cancels")}, parts...)
+	}
+	if m.committing {
+		parts = append([]string{m.st.Muted.Render("committing…")}, parts...)
+	}
+	if m.flash != "" {
+		parts = []string{m.flash}
 	}
 	if l := m.focusedList(); l != nil && (l.filtering || l.filter != "") {
 		parts = append([]string{m.st.FooterKey.Render("/") + m.st.Text.Render(l.filter+"▏")}, parts...)
@@ -1403,13 +1566,40 @@ func (m Model) overlay(screen string) string {
 				lines = append(lines, "Type "+m.st.FooterKey.Render(c.target)+" to run it on "+m.active.DisplayName()+":", m.input.View())
 			}
 		}
+	case modalMenu:
+		title = m.menuTitle
+		lines = m.menuList.lines(m.st, mw-4, len(m.menuItems), true)
+		lines = append(lines, "", m.st.Muted.Render("key or enter to choose · esc close"))
+	case modalCellEdit:
+		g := m.grid
+		t := m.editTarget
+		title = "Edit " + g.table + "." + g.cols[t.col].Name
+		lines = []string{m.st.Muted.Render(g.cols[t.col].Type), m.input.View(), "",
+			m.st.Muted.Render("enter stage · ctrl+n NULL · esc cancel · e in the grid opens $EDITOR")}
+	case modalCommit:
+		title = fmt.Sprintf("Commit %d statements", len(m.commitStmts))
+		for _, st := range m.commitStmts {
+			lines = append(lines, st.Display)
+		}
+		lines = append(lines, "")
+		if t := m.confirmTarget(); t != "" {
+			lines = append(lines, "Runs in one transaction. Type "+m.st.FooterKey.Render(t)+" to commit on "+m.active.DisplayName()+":", m.input.View())
+		} else {
+			lines = append(lines, "Runs in one transaction. "+m.st.FooterKey.Render("y")+" commit · any other key cancels")
+		}
+	case modalConfirmDiscard:
+		title = "Discard"
+		lines = []string{fmt.Sprintf("Discard %d staged changes on %s? (y/n)", m.grid.pending(), m.grid.table)}
+	case modalConfirmQuit:
+		title = "Quit"
+		lines = []string{fmt.Sprintf("%d staged changes on %s haven't been committed. Quit anyway? (y/n)", m.grid.pending(), m.grid.table)}
 	case modalLog:
 		title = "Command log"
 		mw = m.w - 8
 		lines = m.logLines()
 	}
 	maxH := m.h - 6
-	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog) && len(lines) > maxH {
+	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog || m.modal == modalCommit) && len(lines) > maxH {
 		s := min(m.modalScroll, len(lines)-maxH)
 		lines = lines[s : s+maxH]
 	}
@@ -1425,7 +1615,12 @@ func (m Model) overlay(screen string) string {
 		}
 		lines = lines2
 	}
-	if m.modal != modalRecord && m.modal != modalHelp && m.modal != modalDBPicker && m.modal != modalLog {
+	if m.modal == modalCommit {
+		w = m.w - 4
+		for i, l := range lines {
+			lines[i] = fit(l, w-2)
+		}
+	} else if m.modal != modalRecord && m.modal != modalHelp && m.modal != modalDBPicker && m.modal != modalLog && m.modal != modalMenu {
 		w = 0
 		for _, l := range lines {
 			w = max(w, lipgloss.Width(l))
@@ -1458,7 +1653,7 @@ func (m Model) helpLines() []string {
 			out = append(out, m.st.Muted.Render("  vim: h j k l w b e 0 ^ $ gg G · i a I A o O · x D C J · dd yy cc dw cw p P · u ctrl+r"), "")
 		} else {
 			add(keymap.Grid, "Grid")
-			out = append(out, m.st.Muted.Render("  g g = first row"), "")
+			out = append(out, m.st.Muted.Render("  g g = first row · d d = delete row · edits are staged until c"), "")
 		}
 	}
 	add(keymap.Universal, "Global")

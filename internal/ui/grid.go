@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"omasql/internal/db"
 	"omasql/internal/theme"
@@ -19,6 +20,7 @@ const (
 	pageNext
 	pagePrev
 	pageLast
+	pageReload // re-run the last request after a commit
 )
 
 // grid is the read-only data view in the main panel.
@@ -48,6 +50,20 @@ type grid struct {
 	static    bool // query result: no paging
 	truncated bool
 	message   string // shown instead of rows (e.g. "3 rows affected")
+
+	kind     string // "table" | "view"
+	lastReq  db.PageRequest
+	lastKind pageKind
+
+	// staged edits (see stage.go)
+	edits       map[int]map[int]db.Value
+	deleted     map[int]bool
+	newRow      map[int]bool
+	hist        []stageSnap
+	future      []stageSnap
+	selected    map[int]bool
+	rangeAnchor int
+	pendingD    bool
 }
 
 // setResult shows a query result in the grid.
@@ -56,17 +72,17 @@ func (g *grid) setResult(names []string, rows [][]db.Value, truncated bool, took
 	for i, n := range names {
 		cols[i] = db.Column{Name: n}
 	}
-	*g = grid{seq: g.seq + 1, static: true, cols: cols, rows: rows, truncated: truncated, took: took, table: "result", keyset: true, startKnown: true}
+	*g = grid{seq: g.seq + 1, static: true, cols: cols, rows: rows, truncated: truncated, took: took, table: "result", keyset: true, startKnown: true, rangeAnchor: -1}
 	g.computeWidths()
 }
 
 // setMessage shows a non-row outcome (exec result, error, running…).
 func (g *grid) setMessage(msg string) {
-	*g = grid{seq: g.seq + 1, static: true, message: msg, table: "result"}
+	*g = grid{seq: g.seq + 1, static: true, message: msg, table: "result", rangeAnchor: -1}
 }
 
 func (g *grid) reset(database, table string, approx int64) {
-	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit}
+	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit, rangeAnchor: -1}
 	if g.limit == 0 {
 		g.limit = 200
 	}
@@ -109,6 +125,21 @@ func (g *grid) request(k pageKind) (db.PageRequest, bool) {
 
 func (g *grid) apply(k pageKind, req db.PageRequest, p db.Page) {
 	prevLen := len(g.rows)
+	g.clearStage()
+	if k == pageReload {
+		cur := g.cur
+		g.loading, g.err = false, nil
+		g.rows, g.took = p.Rows, p.Took
+		if g.lastKind == pagePrev || g.lastKind == pageLast {
+			g.hasPrev = p.HasMore
+		} else {
+			g.hasNext = p.HasMore
+		}
+		g.cur = min(cur, max(0, len(g.rows)-1))
+		g.computeWidths()
+		return
+	}
+	g.lastReq, g.lastKind = req, k
 	g.loading, g.err = false, nil
 	g.rows, g.keyset, g.took = p.Rows, p.Keyset, p.Took
 	if !p.Keyset {
@@ -259,6 +290,12 @@ func (g *grid) status(st theme.Styles) string {
 		nav += "end"
 	}
 	parts = append(parts, nav)
+	if n := g.pending(); n > 0 {
+		parts = append(parts, lipgloss.NewStyle().Foreground(st.P.Yellow).Render(fmt.Sprintf("%d staged", n)))
+	}
+	if sel := len(g.selectedRows()); sel > 0 {
+		parts = append(parts, fmt.Sprintf("%d selected", sel))
+	}
 	if !g.keyset && len(g.cols) > 0 {
 		parts = append(parts, st.Error.Render("unordered (no primary key)"))
 	}
@@ -336,20 +373,49 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 	}
 	out := []string{fit(hdr.String(), w)}
 
+	editedSt := lipgloss.NewStyle().Foreground(st.P.Yellow)
+	newSt := lipgloss.NewStyle().Foreground(st.P.Green)
+	delSt := lipgloss.NewStyle().Foreground(st.P.Red).Strikethrough(true)
 	for r := g.top; r < len(g.rows) && r < g.top+bodyH; r++ {
 		var b strings.Builder
 		for _, i := range visCols {
-			cell := RenderCell(st, g.rows[r][i], g.widths[i])
-			if r == g.cur && focused {
-				if i == g.col {
-					cell = st.Cursor.Render(fit(CellText(g.rows[r][i]), g.widths[i]))
-				} else {
-					cell = st.CursorRow.Render(fit(CellText(g.rows[r][i]), g.widths[i]))
+			v := g.cell(r, i)
+			txt := fit(CellText(v), g.widths[i])
+			var cell string
+			switch {
+			case r == g.cur && focused && i == g.col:
+				cell = st.Cursor.Render(txt)
+			case g.deleted[r]:
+				cell = delSt.Render(txt)
+			case g.newRow[r]:
+				cell = newSt.Render(txt)
+			case g.isEdited(r, i):
+				cell = editedSt.Render(txt)
+			default:
+				cell = RenderCell(st, v, g.widths[i])
+			}
+			if (r == g.cur && focused) || g.isSelected(r) {
+				if !(r == g.cur && focused && i == g.col) {
+					cell = st.CursorRow.Render(ansiStrip(cell))
+					if g.deleted[r] || g.newRow[r] || g.isEdited(r, i) {
+						cell = lipgloss.NewStyle().Background(st.P.Selection).Inherit(pick(g, r, i, editedSt, newSt, delSt)).Render(txt)
+					}
 				}
 				b.WriteString(st.CursorRow.Render(" ") + cell)
 				continue
 			}
-			b.WriteString(" " + cell)
+			marker := " "
+			if g.deleted[r] {
+				marker = delSt.Strikethrough(false).Render("-")
+			} else if g.newRow[r] {
+				marker = newSt.Render("+")
+			} else if len(g.edits[r]) > 0 && i == visCols[0] {
+				marker = editedSt.Render("~")
+			}
+			if i != visCols[0] {
+				marker = " "
+			}
+			b.WriteString(marker + cell)
 		}
 		out = append(out, fit(b.String(), w))
 	}
@@ -373,7 +439,7 @@ func (g *grid) record(st theme.Styles, w int) []string {
 	valW := max(10, w-nameW-3)
 	var out []string
 	for i, c := range g.cols {
-		v := g.rows[g.cur][i]
+		v := g.cell(g.cur, i)
 		label := st.Header.Render(fit(c.Name, nameW))
 		if c.PK {
 			label = st.HeaderPK.Render(fit(c.Name, nameW))
@@ -395,3 +461,15 @@ func (g *grid) record(st theme.Styles, w int) []string {
 	}
 	return out
 }
+
+func pick(g *grid, r, i int, edited, added, del lipgloss.Style) lipgloss.Style {
+	switch {
+	case g.deleted[r]:
+		return del
+	case g.newRow[r]:
+		return added
+	}
+	return edited
+}
+
+func ansiStrip(s string) string { return ansi.Strip(s) }

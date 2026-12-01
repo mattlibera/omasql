@@ -75,6 +75,9 @@ func humanRows(n int64) string {
 
 // CellText is the plain (unstyled) one-line display text for a value.
 func CellText(v db.Value) string {
+	if v.Default {
+		return "DEFAULT"
+	}
 	if v.Null {
 		return "NULL"
 	}
@@ -91,7 +94,7 @@ func CellText(v db.Value) string {
 // RenderCell renders a value into exactly width cells.
 func RenderCell(st theme.Styles, v db.Value, width int) string {
 	txt := fit(CellText(v), width)
-	if v.Null {
+	if v.Null || v.Default {
 		return st.Null.Render(txt)
 	}
 	if v.Binary {
@@ -102,6 +105,9 @@ func RenderCell(st theme.Styles, v db.Value, width int) string {
 
 // FullText is the multi-line value used in the record view.
 func FullText(v db.Value) string {
+	if v.Default {
+		return "DEFAULT"
+	}
 	if v.Null {
 		return "NULL"
 	}

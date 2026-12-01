@@ -21,8 +21,14 @@ import (
 // ---- fakes ----
 
 type fakeSession struct {
-	rows int
-	ran  []string
+	rows    int
+	ran     []string
+	applied []db.Statement
+}
+
+func (f *fakeSession) ApplyChanges(_ context.Context, stmts []db.Statement) error {
+	f.applied = append(f.applied, stmts...)
+	return nil
 }
 
 func (f *fakeSession) Run(_ context.Context, stmt string) (db.Result, error) {
@@ -65,10 +71,13 @@ func (f *fakeSession) Databases(context.Context) ([]string, error) {
 	return []string{"app", "other"}, nil
 }
 func (f *fakeSession) Tables(_ context.Context, d string) ([]db.Table, error) {
+	if f.rows == 0 {
+		f.rows = 250
+	}
 	return []db.Table{{Name: "users", Kind: "table", ApproxRows: 250}, {Name: "v_active", Kind: "view"}, {Name: "orders", Kind: "table", ApproxRows: 12000}}, nil
 }
 func (f *fakeSession) Columns(context.Context, string, string) ([]db.Column, error) {
-	return []db.Column{{Name: "id", PK: true}, {Name: "name"}}, nil
+	return []db.Column{{Name: "id", PK: true, Type: "int"}, {Name: "name", Nullable: true, Type: "varchar(255)"}}, nil
 }
 
 // FetchPage simulates keyset paging over ids 1..f.rows.
@@ -657,5 +666,127 @@ func TestScreenPagingFlowsAcrossPages(t *testing.T) {
 	d.keys("ctrl+b")
 	if d.m.grid.cur != 99-h {
 		t.Fatalf("ctrl+b scrolls a screen: cur=%d", d.m.grid.cur)
+	}
+}
+
+func (d *driver) clearInput() {
+	for i := 0; i < 40; i++ {
+		d.send(key("backspace"))
+	}
+}
+
+func openUsersLocal(t *testing.T) (*driver, *fakeBackend) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space") // connect local, open users (first table)
+	if d.m.grid.table != "users" || d.m.focus != panelMain {
+		t.Fatalf("expected users grid, got %q focus %d", d.m.grid.table, d.m.focus)
+	}
+	return d, be
+}
+
+func TestEditStageAndCommit(t *testing.T) {
+	d, be := openUsersLocal(t)
+	d.keys("l", "i")
+	if d.m.modal != modalCellEdit {
+		t.Fatal("i should open the cell editor")
+	}
+	d.clearInput()
+	d.typeText("Ada")
+	d.keys("enter")
+	if d.m.grid.pending() != 1 || string(d.m.grid.cell(0, 1).Raw) != "Ada" {
+		t.Fatalf("edit not staged: %d", d.m.grid.pending())
+	}
+	d.keys("j", "d", "d") // delete row 2
+	d.keys("o")           // new row at the end
+	if d.m.grid.pending() != 3 || !d.m.grid.newRow[len(d.m.grid.rows)-1] {
+		t.Fatalf("pending %d", d.m.grid.pending())
+	}
+	d.keys(".")
+	if d.m.grid.start != 0 || !strings.Contains(d.view(), "before paging") {
+		t.Fatal("paging must be blocked while changes are staged")
+	}
+	d.keys("z")
+	if d.m.grid.pending() != 2 {
+		t.Fatalf("undo: %d", d.m.grid.pending())
+	}
+	d.keys("ctrl+z")
+	if d.m.grid.pending() != 3 {
+		t.Fatalf("redo: %d", d.m.grid.pending())
+	}
+	d.keys("c")
+	v := d.view()
+	if d.m.modal != modalCommit || !strings.Contains(v, "UPDATE `app`.`users` SET `name` = 'Ada' WHERE `id` = '1'") ||
+		!strings.Contains(v, "DELETE FROM `app`.`users` WHERE `id` = '2'") || !strings.Contains(v, "INSERT INTO `app`.`users` () VALUES ();") {
+		t.Fatalf("review:\n%s", v)
+	}
+	d.keys("y")
+	if len(be.sess.applied) != 3 || d.m.grid.pending() != 0 {
+		t.Fatalf("applied %d, pending %d", len(be.sess.applied), d.m.grid.pending())
+	}
+}
+
+func TestDiscardRemovesNewRows(t *testing.T) {
+	d, _ := openUsersLocal(t)
+	n := len(d.m.grid.rows)
+	d.keys("o", "O", "D", "y")
+	if len(d.m.grid.rows) != n || d.m.grid.pending() != 0 {
+		t.Fatalf("rows %d (want %d) pending %d", len(d.m.grid.rows), n, d.m.grid.pending())
+	}
+}
+
+func TestEditingBlocked(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", "space") // prod: read-only
+	d.keys("i")
+	if d.m.modal == modalCellEdit || !strings.Contains(d.view(), "read-only") {
+		t.Fatalf("prod edit should be blocked:\n%s", d.view())
+	}
+	// views are read-only
+	d2, _ := openUsersLocal(t)
+	d2.keys("esc", "j", "j", "space") // third item is the view v_active
+	d2.keys("o")
+	if d2.m.grid.pending() != 0 || !strings.Contains(d2.view(), "views are read-only") {
+		t.Fatalf("view edit should be blocked:\n%s", d2.view())
+	}
+}
+
+func TestQuitAndSwitchGuarded(t *testing.T) {
+	d, _ := openUsersLocal(t)
+	d.keys("o", "esc", "j")
+	if d.m.grid.table != "users" || !strings.Contains(d.view(), "before switching tables") {
+		t.Fatal("moving to another table must not drop staged changes")
+	}
+	d.keys("q")
+	if d.m.modal != modalConfirmQuit {
+		t.Fatal("quit with staged changes should ask")
+	}
+	d.keys("n")
+	if d.m.modal != modalNone || d.m.grid.pending() != 1 {
+		t.Fatal("n keeps changes")
+	}
+}
+
+func TestSelectionDeleteAndCopyFormats(t *testing.T) {
+	d, _ := openUsersLocal(t)
+	d.keys("v", "j", "j", "d")
+	if d.m.grid.pending() != 3 {
+		t.Fatalf("range delete: %d", d.m.grid.pending())
+	}
+	g := &d.m.grid
+	g.rows[0][1] = db.Value{Null: true}
+	if got := rowsJSON(g, []int{0}); !strings.Contains(got, `"name": null`) || !strings.Contains(got, `"id": "1"`) {
+		t.Fatalf("json: %s", got)
+	}
+	if got := rowsInsert(g, []int{0, 1}); !strings.HasPrefix(got, "INSERT INTO `users` (`id`, `name`) VALUES\n  ('1', NULL),") {
+		t.Fatalf("insert: %s", got)
+	}
+	if got := rowsMarkdown(g, []int{1}); !strings.Contains(got, "| id | name |") {
+		t.Fatalf("md: %s", got)
+	}
+	d.keys("x")
+	if d.m.modal != modalMenu || !strings.Contains(d.view(), "Set NULL") {
+		t.Fatalf("menu:\n%s", d.view())
 	}
 }
