@@ -1,0 +1,597 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"omasql/internal/config"
+	"omasql/internal/db"
+	"omasql/internal/docker"
+	"omasql/internal/keymap"
+	"omasql/internal/secrets"
+	"omasql/internal/theme"
+)
+
+// ---- fakes ----
+
+type fakeSession struct {
+	rows int
+	ran  []string
+}
+
+func (f *fakeSession) Run(_ context.Context, stmt string) (db.Result, error) {
+	f.ran = append(f.ran, stmt)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(stmt)), "select") {
+		return db.Result{SQL: stmt, HasRows: true, Columns: []string{"n"}, Rows: [][]db.Value{{{Raw: []byte("42")}}}}, nil
+	}
+	if strings.Contains(stmt, "boom") {
+		return db.Result{}, errors.New("syntax error near boom")
+	}
+	return db.Result{SQL: stmt, Affected: 3}, nil
+}
+
+func (f *fakeSession) RunAll(ctx context.Context, src string) (db.Result, int, error) {
+	var last db.Result
+	n := 0
+	for _, st := range db.SplitStatements(src) {
+		r, err := f.Run(ctx, st.Text)
+		if err != nil {
+			return r, n, err
+		}
+		last, n = r, n+1
+	}
+	return last, n, nil
+}
+
+func (f *fakeSession) Log() []db.LogEntry {
+	var out []db.LogEntry
+	for _, s := range f.ran {
+		out = append(out, db.LogEntry{SQL: s})
+	}
+	return out
+}
+
+func (f *fakeSession) Info() db.Info { return db.Info{ServerVersion: "8.4.0", Target: "tcp fake"} }
+func (f *fakeSession) Databases(context.Context) ([]string, error) {
+	return []string{"app", "other"}, nil
+}
+func (f *fakeSession) Tables(_ context.Context, d string) ([]db.Table, error) {
+	return []db.Table{{Name: "users", Kind: "table", ApproxRows: 250}, {Name: "v_active", Kind: "view"}, {Name: "orders", Kind: "table", ApproxRows: 12000}}, nil
+}
+func (f *fakeSession) Columns(context.Context, string, string) ([]db.Column, error) {
+	return []db.Column{{Name: "id", PK: true}, {Name: "name"}}, nil
+}
+
+// FetchPage simulates keyset paging over ids 1..f.rows.
+func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, error) {
+	lo, hi, desc := 1, f.rows, false
+	if r.After != nil {
+		fmt.Sscan(string(r.After[0].Raw), &lo)
+		lo++
+	}
+	if r.Before != nil {
+		fmt.Sscan(string(r.Before[0].Raw), &hi)
+		hi--
+		desc = true
+	}
+	if r.Last {
+		desc = true
+	}
+	var ids []int
+	if desc {
+		for i := hi; i >= lo && len(ids) <= r.Limit; i-- {
+			ids = append([]int{i}, ids...)
+		}
+	} else {
+		for i := lo; i <= hi && len(ids) <= r.Limit; i++ {
+			ids = append(ids, i)
+		}
+	}
+	p := db.Page{Keyset: true}
+	if len(ids) > r.Limit {
+		p.HasMore = true
+		if desc {
+			ids = ids[1:]
+		} else {
+			ids = ids[:r.Limit]
+		}
+	}
+	for _, id := range ids {
+		p.Rows = append(p.Rows, []db.Value{{Raw: []byte(fmt.Sprint(id))}, {Raw: []byte(fmt.Sprintf("user %d", id))}})
+	}
+	return p, nil
+}
+func (f *fakeSession) Close() error { return nil }
+
+type fakeBackend struct {
+	sess       *fakeSession
+	conns      []config.Connection
+	pwErr      error
+	connectErr []error
+	connects   []string
+	saved      map[string]string
+	started    []string
+}
+
+func (b *fakeBackend) Connections() ([]config.Connection, error) { return b.conns, nil }
+func (b *fakeBackend) Password(context.Context, config.Connection) (string, error) {
+	return "", b.pwErr
+}
+func (b *fakeBackend) SavePassword(id, pw string) error {
+	if b.saved == nil {
+		b.saved = map[string]string{}
+	}
+	b.saved[id] = pw
+	return nil
+}
+func (b *fakeBackend) Connect(_ context.Context, c config.Connection, pw string) (Session, error) {
+	b.connects = append(b.connects, pw)
+	if len(b.connectErr) > 0 {
+		err := b.connectErr[0]
+		b.connectErr = b.connectErr[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
+	b.sess = &fakeSession{rows: 250}
+	return b.sess, nil
+}
+func (b *fakeBackend) StartContainer(_ context.Context, id string) error {
+	b.started = append(b.started, id)
+	return nil
+}
+func (b *fakeBackend) ConnectionsPath() string      { return "/dev/null" }
+func (b *fakeBackend) EnsureConnectionsFile() error { return nil }
+
+// ---- driver ----
+
+type driver struct {
+	t *testing.T
+	m Model
+}
+
+func newDriver(t *testing.T, be *fakeBackend) *driver {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m := New(Options{Backend: be, Keymap: keymap.Defaults(), Palette: theme.ANSI()})
+	d := &driver{t: t, m: m}
+	d.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.run(m.loadConns())
+	return d
+}
+
+// run executes a command and feeds the resulting messages back, recursively,
+// skipping ticks' delays.
+func (d *driver) run(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	switch msg := msg.(type) {
+	case nil:
+	case tea.BatchMsg:
+		for _, c := range msg {
+			d.run(c)
+		}
+	default:
+		d.send(msg)
+	}
+}
+
+func (d *driver) send(msg tea.Msg) {
+	m, cmd := d.m.Update(msg)
+	d.m = m.(Model)
+	if cmd != nil {
+		if _, isTick := msg.(tea.WindowSizeMsg); !isTick {
+			d.run(cmd)
+		}
+	}
+}
+
+func key(s string) tea.KeyPressMsg {
+	switch s {
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "space":
+		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	}
+	if strings.HasPrefix(s, "ctrl+") {
+		return tea.KeyPressMsg{Code: []rune(s[5:])[0], Mod: tea.ModCtrl}
+	}
+	r := []rune(s)[0]
+	return tea.KeyPressMsg{Code: r, Text: s}
+}
+
+func (d *driver) keys(ks ...string) {
+	for _, k := range ks {
+		d.send(key(k))
+	}
+}
+
+func (d *driver) view() string { return ansi.Strip(d.m.render()) }
+
+func conns() []config.Connection {
+	return []config.Connection{
+		{ID: "local", Name: "Local", Transport: config.TCP, Password: "keyring", Env: "local", Database: "app"},
+		{ID: "prod", Name: "Prod", Transport: config.Docker, Password: "none", Env: "production", Color: "red"},
+	}
+}
+
+// ---- tests ----
+
+func TestFocusCycling(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	order := []int{}
+	for i := 0; i < 3; i++ {
+		d.keys("l")
+		order = append(order, d.m.focus)
+	}
+	if fmt.Sprint(order) != "[2 3 1]" {
+		t.Fatalf("l ring should skip the main view: %v", order)
+	}
+	d.keys("h")
+	if d.m.focus != panelQuery {
+		t.Fatalf("h from 1 should wrap to 3, got %d", d.m.focus)
+	}
+	d.keys("2")
+	if d.m.focus != panelTables {
+		t.Fatal("2")
+	}
+	d.keys("0", "esc")
+	if d.m.focus != panelTables {
+		t.Fatal("esc from main should return to last side panel")
+	}
+}
+
+func TestMainViewKeepsHJKL(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("j", "space", "enter") // connect prod, enter first table
+	if d.m.focus != panelMain {
+		t.Fatal("enter on a table should focus the main view")
+	}
+	d.keys("l", "h", "l")
+	if d.m.focus != panelMain || d.m.grid.col != 1 {
+		t.Fatalf("h/l should move cells in the grid: focus=%d col=%d", d.m.focus, d.m.grid.col)
+	}
+	d.keys("esc")
+	if d.m.focus != panelTables {
+		t.Fatal("esc leaves the grid")
+	}
+}
+
+func TestConnectKeyringMissPromptsThenSaves(t *testing.T) {
+	be := &fakeBackend{conns: conns(), pwErr: secrets.ErrNeedsPrompt}
+	d := newDriver(t, be)
+	d.keys("space")
+	if d.m.modal != modalPassword {
+		t.Fatal("expected password prompt")
+	}
+	d.keys("h", "u", "n", "t", "e", "r", "2", "enter")
+	if len(be.connects) != 1 || be.connects[0] != "hunter2" {
+		t.Fatalf("connects: %v", be.connects)
+	}
+	if be.saved["local"] != "hunter2" {
+		t.Fatal("password not saved after successful connect")
+	}
+	if !strings.Contains(d.view(), "Local") || d.m.focus != panelTables {
+		t.Fatal("should be connected with tables focused")
+	}
+}
+
+func TestConnectFailureDoesNotSavePassword(t *testing.T) {
+	be := &fakeBackend{conns: conns(), pwErr: secrets.ErrNeedsPrompt, connectErr: []error{errors.New("access denied")}}
+	d := newDriver(t, be)
+	d.keys("space", "x", "enter")
+	if len(be.saved) != 0 {
+		t.Fatal("saved a failing password")
+	}
+	if d.m.modal != modalError || !strings.Contains(d.view(), "access denied") {
+		t.Fatal("expected error modal")
+	}
+}
+
+func TestConnectDockerStoppedOffersStart(t *testing.T) {
+	be := &fakeBackend{conns: conns(), connectErr: []error{&docker.StoppedError{ID: "abc", Name: "db"}}}
+	d := newDriver(t, be)
+	d.keys("j", "space")
+	if d.m.modal != modalConfirmStart || !strings.Contains(d.view(), "db is stopped") {
+		t.Fatal("expected start prompt")
+	}
+	d.keys("y")
+	if len(be.started) != 1 || be.started[0] != "abc" || len(be.connects) != 2 {
+		t.Fatalf("started=%v connects=%d", be.started, len(be.connects))
+	}
+	if !strings.Contains(d.view(), "PRODUCTION · RO") {
+		t.Fatal("production badge missing")
+	}
+}
+
+func TestTablesAndPaging(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space") // prod, password none
+	v := d.view()
+	if !strings.Contains(v, "Tables: app") || !strings.Contains(v, "v_active") {
+		t.Fatalf("tables not shown:\n%s", v)
+	}
+	// views listed after tables
+	if strings.Index(v, "v_active") < strings.Index(v, "orders") {
+		t.Fatal("views should come after tables")
+	}
+	d.keys("space") // open users
+	if d.m.focus != panelMain {
+		t.Fatal("space should focus main")
+	}
+	d.m.grid.limit = 100
+	d.keys("R")
+	if !strings.Contains(d.view(), "rows 1–100") {
+		t.Fatalf("first page:\n%s", d.view())
+	}
+	d.keys(".", ".")
+	if !strings.Contains(d.view(), "rows 201–250") || d.m.grid.hasNext {
+		t.Fatalf("third page:\n%s", d.m.grid.status(d.m.st))
+	}
+	d.keys(",")
+	if !strings.Contains(d.view(), "rows 101–200") {
+		t.Fatal("prev page: " + ansi.Strip(d.m.grid.status(d.m.st)))
+	}
+	d.keys(">")
+	if string(d.m.grid.rows[len(d.m.grid.rows)-1][0].Raw) != "250" || d.m.grid.cur != 99 {
+		t.Fatal("last page")
+	}
+	d.keys(",")
+	if string(d.m.grid.rows[0][0].Raw) != "51" {
+		t.Fatalf("prev from last starts at %s", d.m.grid.rows[0][0].Raw)
+	}
+	d.keys("<")
+	if !strings.Contains(d.view(), "rows 1–100") {
+		t.Fatal("first page again")
+	}
+	d.keys("G")
+	if d.m.grid.cur != 99 {
+		t.Fatal("G")
+	}
+	d.keys("g", "g")
+	if d.m.grid.cur != 0 {
+		t.Fatal("gg")
+	}
+	d.keys("enter")
+	if d.m.modal != modalRecord || !strings.Contains(d.view(), "user 1") {
+		t.Fatal("record view")
+	}
+}
+
+func TestStaleResponseIgnored(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("j", "space")
+	d.m.grid.reset("app", "users", 0)
+	old := d.m.grid.seq
+	d.m.grid.reset("app", "orders", 0)
+	d.send(colsMsg{seq: old, cols: []db.Column{{Name: "stale"}}})
+	if d.m.grid.cols != nil {
+		t.Fatal("stale columns applied")
+	}
+}
+
+func TestHelpShowsReboundKey(t *testing.T) {
+	km := keymap.Defaults()
+	km.Merge(map[string]map[string]string{"universal": {"quit": "ctrl+q"}})
+	m := New(Options{Backend: &fakeBackend{}, Keymap: km, Palette: theme.ANSI()})
+	d := &driver{t: t, m: m}
+	d.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.keys("?")
+	if !strings.Contains(d.view(), "ctrl+q") {
+		t.Fatal("help should list rebound key")
+	}
+	if !strings.Contains(d.view(), "ctrl+q quit") {
+		t.Fatal("footer should show rebound key")
+	}
+}
+
+func TestScreenModes(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("0", "+", "+")
+	if strings.Contains(d.view(), "[1] Connections") {
+		t.Fatal("full screen should hide side panels")
+	}
+	d.keys("+")
+	if !strings.Contains(d.view(), "[1] Connections") {
+		t.Fatal("back to normal")
+	}
+}
+
+func TestFilter(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("/", "p", "r", "enter")
+	if i := d.m.connList.selected(); i != 1 {
+		t.Fatalf("filter selected %d", i)
+	}
+}
+
+func TestEveryLineFitsWidth(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("j", "space", "space")
+	for i, l := range strings.Split(d.m.render(), "\n") {
+		if w := ansi.StringWidth(l); w != 120 {
+			t.Fatalf("line %d width %d: %q", i, w, ansi.Strip(l))
+		}
+	}
+}
+
+func TestCellRendering(t *testing.T) {
+	st := theme.NewStyles(theme.ANSI())
+	cases := []struct {
+		v    db.Value
+		want string
+	}{
+		{db.Value{Null: true}, "NULL"},
+		{db.Value{Raw: []byte("NULL")}, "NULL"},
+		{db.Value{Raw: []byte("")}, ""},
+		{db.Value{Raw: make([]byte, 3072), Binary: true}, "<blob 3 KB>"},
+		{db.Value{Raw: []byte{0xde, 0xad}, Binary: true}, "0xdead"},
+		{db.Value{Raw: []byte("a\nb\tc")}, "a↵b→c"},
+	}
+	for _, c := range cases {
+		if got := CellText(c.v); got != c.want {
+			t.Errorf("CellText = %q want %q", got, c.want)
+		}
+	}
+	if RenderCell(st, db.Value{Null: true}, 6) == RenderCell(st, db.Value{Raw: []byte("NULL")}, 6) {
+		t.Error("NULL and 'NULL' must render differently")
+	}
+	wide := RenderCell(st, db.Value{Raw: []byte("山田 太郎 🍣")}, 6)
+	if w := ansi.StringWidth(wide); w != 6 || !strings.HasSuffix(ansi.Strip(wide), "…") {
+		t.Errorf("wide: %q width %d", ansi.Strip(wide), w)
+	}
+}
+
+func (d *driver) typeText(s string) {
+	for _, r := range s {
+		if r == ' ' {
+			d.send(key("space"))
+			continue
+		}
+		d.send(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func TestNewQueryRunsStatementUnderCursor(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space") // connect local
+	d.keys("n")     // new query for selected table
+	if d.m.focus != panelMain || d.m.mainTab != mainQuery {
+		t.Fatal("n should open the query editor")
+	}
+	if !strings.Contains(d.m.q.ed.Text(), "FROM `users`") {
+		t.Fatalf("prefill: %q", d.m.q.ed.Text())
+	}
+	d.keys("enter")
+	if len(be.sess.ran) != 1 || !strings.Contains(be.sess.ran[0], "FROM `users`") {
+		t.Fatalf("ran: %v", be.sess.ran)
+	}
+	if !strings.Contains(d.view(), "42") || !strings.Contains(d.view(), "1 rows") {
+		t.Fatalf("result not shown:\n%s", d.view())
+	}
+	// history recorded and listed in panel [3]
+	d.keys("3", "]")
+	if d.m.q3Tab != q3History || len(d.m.histList.items) != 1 {
+		t.Fatalf("history: tab=%d items=%d", d.m.q3Tab, len(d.m.histList.items))
+	}
+}
+
+func TestEditorKeysDoNotTriggerGlobals(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("j", "space", "3", "n") // empty buffer, starts in insert mode
+	d.keys("esc")
+	_, cmd := d.m.Update(key("q"))
+	if cmd != nil {
+		if _, quit := cmd().(tea.QuitMsg); quit {
+			t.Fatal("q in the editor must not quit")
+		}
+	}
+	d.keys("i")
+	d.typeText("select 1")
+	d.keys("esc")
+	if d.m.q.ed.Text() != "select 1" || d.m.focus != panelMain {
+		t.Fatalf("editor text %q focus %d", d.m.q.ed.Text(), d.m.focus)
+	}
+	d.keys("esc")
+	if d.m.focus == panelMain {
+		t.Fatal("esc in normal mode should leave the editor")
+	}
+}
+
+func TestDestructiveConfirmLocal(t *testing.T) {
+	be := &fakeBackend{conns: conns(), pwErr: secrets.ErrNeedsPrompt}
+	d := newDriver(t, be)
+	d.keys("space", "enter", ":")
+	d.typeText("delete from users")
+	d.keys("enter")
+	if d.m.modal != modalConfirmSQL || !strings.Contains(d.view(), "DELETE without WHERE") {
+		t.Fatalf("expected confirm:\n%s", d.view())
+	}
+	d.keys("n")
+	if len(be.sess.ran) != 0 {
+		t.Fatal("ran after n")
+	}
+	d.keys(":")
+	d.typeText("delete from users")
+	d.keys("enter", "y")
+	if len(be.sess.ran) != 1 || !strings.Contains(d.view(), "3 rows affected") {
+		t.Fatalf("ran %v\n%s", be.sess.ran, d.view())
+	}
+}
+
+func TestDestructiveConfirmProductionNeedsName(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", ":") // prod, database "app" chosen by fake
+	d.typeText("drop table users")
+	d.keys("enter")
+	if d.m.modal != modalConfirmSQL || !strings.Contains(d.view(), "Type app") {
+		t.Fatalf("expected typed confirmation:\n%s", d.view())
+	}
+	d.typeText("ap")
+	d.keys("enter")
+	if len(be.sess.ran) != 0 {
+		t.Fatal("ran with wrong confirmation")
+	}
+	d.keys(":")
+	d.typeText("drop table users")
+	d.keys("enter")
+	d.typeText("app")
+	d.keys("enter")
+	if len(be.sess.ran) != 1 {
+		t.Fatal("did not run with correct confirmation")
+	}
+}
+
+func TestSaveQueryAndCommandLog(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", "n", "ctrl+s")
+	if d.m.modal != modalSaveName {
+		t.Fatal("ctrl+s on an unsaved buffer should ask for a name")
+	}
+	d.typeText("daily")
+	d.keys("enter")
+	if d.m.q.name != "daily" || len(d.m.savedList.items) != 1 {
+		t.Fatalf("saved: %q %d", d.m.q.name, len(d.m.savedList.items))
+	}
+	d.keys("enter", "@")
+	if d.m.modal != modalLog || !strings.Contains(d.view(), "FROM `users`") {
+		t.Fatalf("log:\n%s", d.view())
+	}
+}
+
+func TestRunAllAndErrors(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", "n", "d", "G", "d", "d", "i")
+	d.typeText("update t set a=1 where id=1;")
+	d.keys("enter")
+	d.typeText("select 1")
+	d.keys("esc", "ctrl+x")
+	if len(be.sess.ran) != 2 || !strings.Contains(d.view(), "42") {
+		t.Fatalf("run all: %v", be.sess.ran)
+	}
+	d.keys(":")
+	d.typeText("update boom set x=1 where 1")
+	d.keys("enter")
+	if !strings.Contains(d.view(), "syntax error near boom") {
+		t.Fatalf("error not shown:\n%s", d.view())
+	}
+}

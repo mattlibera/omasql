@@ -1,0 +1,1454 @@
+// Package ui is the lazygit-style Bubble Tea interface.
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"omasql/internal/config"
+	"omasql/internal/db"
+	"omasql/internal/docker"
+	"omasql/internal/keymap"
+	"omasql/internal/secrets"
+	"omasql/internal/sshx"
+	"omasql/internal/store"
+	"omasql/internal/theme"
+)
+
+const (
+	panelConns  = 1
+	panelTables = 2
+	panelQuery  = 3
+	panelMain   = 0
+)
+
+// panelRing is the h/l cycle. The main view is not in it: like lazygit, it
+// is entered with enter (or 0) and left with esc.
+var panelRing = []int{panelConns, panelTables, panelQuery}
+
+type modalKind int
+
+const (
+	modalNone modalKind = iota
+	modalError
+	modalPassword
+	modalConfirmStart
+	modalDBPicker
+	modalHelp
+	modalRecord
+	modalCommand
+	modalSaveName
+	modalConfirmSQL
+	modalConfirmDelete
+	modalLog
+)
+
+const previewDelay = 120 * time.Millisecond
+
+type Options struct {
+	Backend           Backend
+	Keymap            keymap.Keymap
+	Palette           theme.Palette
+	ThemeUpdates      <-chan theme.Palette
+	InitialConnection string
+}
+
+type Model struct {
+	be     Backend
+	km     keymap.Keymap
+	st     theme.Styles
+	themes <-chan theme.Palette
+
+	w, h       int
+	focus      int
+	lastSide   int
+	screenMode int // 0 normal, 1 half, 2 full
+
+	conns      []config.Connection
+	connList   listPanel
+	active     *config.Connection
+	sess       Session
+	connecting string
+
+	database   string
+	tables     []db.Table
+	tableList  listPanel
+	previewSeq int
+
+	grid grid
+
+	mainTab    int // mainData | mainQuery
+	q          queryState
+	q3Tab      int // q3Saved | q3History
+	savedList  listPanel
+	histList   listPanel
+	saved      []store.SavedQuery
+	history    []store.HistoryEntry
+	input      textinput.Model // shared single-line input for : / save / confirm
+	confirm    *pendingRun
+	confirmDel *store.SavedQuery
+
+	modal       modalKind
+	modalText   string
+	modalScroll int
+	pwInput     textinput.Model
+	pending     *pendingConnect
+	dbPicker    listPanel
+	initialConn string
+}
+
+type pendingConnect struct {
+	conn        config.Connection
+	pw          string
+	fromPrompt  bool
+	containerID string
+}
+
+func New(o Options) Model {
+	ti := textinput.New()
+	ti.EchoMode = textinput.EchoPassword
+	ti.Prompt = "password: "
+	tis := ti.Styles()
+	tis.Cursor.Blink = false
+	ti.SetStyles(tis)
+	in := textinput.New()
+	ins := in.Styles()
+	ins.Cursor.Blink = false
+	in.SetStyles(ins)
+	m := Model{
+		be: o.Backend, km: o.Keymap, st: theme.NewStyles(o.Palette), themes: o.ThemeUpdates,
+		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection,
+		q: queryState{ed: newEditor("")},
+	}
+	return m
+}
+
+// ---- messages ----
+
+type PaletteMsg theme.Palette
+type connsLoadedMsg struct {
+	conns []config.Connection
+	err   error
+}
+type passwordMsg struct {
+	conn config.Connection
+	pw   string
+	err  error
+}
+type connectedMsg struct {
+	p    pendingConnect
+	sess Session
+	err  error
+}
+type startedMsg struct {
+	p   pendingConnect
+	err error
+}
+type tablesMsg struct {
+	dbs      []string
+	database string
+	tables   []db.Table
+	err      error
+}
+type previewMsg struct{ seq int }
+type colsMsg struct {
+	seq  int
+	cols []db.Column
+	err  error
+}
+type pageMsg struct {
+	seq  int
+	kind pageKind
+	req  db.PageRequest
+	page db.Page
+	err  error
+}
+type editorDoneMsg struct{ err error }
+
+// ---- commands ----
+
+func (m Model) loadConns() tea.Cmd {
+	return func() tea.Msg {
+		cs, err := m.be.Connections()
+		return connsLoadedMsg{cs, err}
+	}
+}
+
+func waitTheme(ch <-chan theme.Palette) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		p, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return PaletteMsg(p)
+	}
+}
+
+func ctxT() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 30*time.Second)
+}
+
+func (m Model) resolvePassword(c config.Connection) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		pw, err := m.be.Password(ctx, c)
+		return passwordMsg{c, pw, err}
+	}
+}
+
+func (m Model) connect(p pendingConnect) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		s, err := m.be.Connect(ctx, p.conn, p.pw)
+		return connectedMsg{p, s, err}
+	}
+}
+
+func (m Model) startContainer(p pendingConnect) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		err := m.be.StartContainer(ctx, p.containerID)
+		if err == nil {
+			time.Sleep(2 * time.Second) // give mysqld a moment to accept connections
+		}
+		return startedMsg{p, err}
+	}
+}
+
+func loadTables(s Session, want string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		dbs, err := s.Databases(ctx)
+		if err != nil {
+			return tablesMsg{err: err}
+		}
+		database := ""
+		for _, d := range dbs {
+			if d == want {
+				database = d
+			}
+		}
+		if database == "" && len(dbs) > 0 {
+			database = dbs[0]
+		}
+		if database == "" {
+			return tablesMsg{dbs: dbs}
+		}
+		ts, err := s.Tables(ctx, database)
+		return tablesMsg{dbs, database, ts, err}
+	}
+}
+
+func loadCols(s Session, seq int, database, table string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		cols, err := s.Columns(ctx, database, table)
+		return colsMsg{seq, cols, err}
+	}
+}
+
+func fetchPage(s Session, seq int, k pageKind, req db.PageRequest) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		p, err := s.FetchPage(ctx, req)
+		return pageMsg{seq, k, req, p, err}
+	}
+}
+
+// ---- tea.Model ----
+
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(m.loadConns(), waitTheme(m.themes))
+}
+
+func (m Model) showError(err error) Model {
+	m.modal, m.modalText = modalError, err.Error()
+	return m
+}
+
+// mainInner is the inner size of the main panel for the current layout.
+func (m Model) mainInner() (int, int) {
+	bodyH := m.h - 2
+	if m.screenMode == 2 {
+		return m.w - 2, bodyH - 2
+	}
+	return m.w - m.sideWidth() - 2, bodyH - 2
+}
+
+func (m Model) sideWidth() int {
+	sw := min(max(m.w/3, 28), 60)
+	if m.screenMode == 1 {
+		if m.focus == panelMain {
+			sw = max(20, m.w/6)
+		} else {
+			sw = m.w / 2
+		}
+	}
+	return min(sw, m.w-10)
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm := next.(Model)
+	if nm.grid.cols != nil && nm.w > 0 {
+		w, h := nm.mainInner()
+		nm.grid.scrollTo(w, max(1, h-2))
+	}
+	return nm, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+
+	case PaletteMsg:
+		m.st = theme.NewStyles(theme.Palette(msg))
+		return m, waitTheme(m.themes)
+
+	case connsLoadedMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		m.conns = msg.conns
+		m.rebuildConnList()
+		if m.initialConn != "" {
+			id := m.initialConn
+			m.initialConn = ""
+			c, ok := config.Find(m.conns, id)
+			if !ok {
+				return m.showError(fmt.Errorf("unknown connection %q", id)), nil
+			}
+			m.connecting = c.ID
+			return m, m.resolvePassword(c)
+		}
+		return m, nil
+
+	case passwordMsg:
+		if errors.Is(msg.err, secrets.ErrNeedsPrompt) {
+			m.pending = &pendingConnect{conn: msg.conn, fromPrompt: true}
+			m.modal = modalPassword
+			m.pwInput.SetValue("")
+			return m, m.pwInput.Focus()
+		}
+		if msg.err != nil {
+			m.connecting = ""
+			return m.showError(msg.err), nil
+		}
+		return m, m.connect(pendingConnect{conn: msg.conn, pw: msg.pw})
+
+	case connectedMsg:
+		return m.onConnected(msg)
+
+	case startedMsg:
+		if msg.err != nil {
+			m.connecting = ""
+			return m.showError(msg.err), nil
+		}
+		return m, m.connect(msg.p)
+
+	case tablesMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		m.database, m.tables = msg.database, msg.tables
+		var dbItems []item
+		for _, d := range msg.dbs {
+			dbItems = append(dbItems, item{Title: d})
+		}
+		m.dbPicker.setItems(dbItems)
+		m.rebuildTableList()
+		m.grid = grid{seq: m.grid.seq + 1}
+		return m, m.schedulePreview()
+
+	case previewMsg:
+		if msg.seq != m.previewSeq {
+			return m, nil
+		}
+		return m, m.openSelectedTable()
+
+	case colsMsg:
+		if msg.seq != m.grid.seq {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.grid.loading, m.grid.err = false, msg.err
+			return m, nil
+		}
+		m.grid.cols = msg.cols
+		req, _ := m.grid.request(pageFirst)
+		return m, fetchPage(m.sess, m.grid.seq, pageFirst, req)
+
+	case pageMsg:
+		if msg.seq != m.grid.seq {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.grid.loading, m.grid.err = false, msg.err
+			return m, nil
+		}
+		m.grid.apply(msg.kind, msg.req, msg.page)
+		return m, nil
+
+	case editorDoneMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		return m, m.loadConns()
+
+	case queryDoneMsg:
+		return m.onQueryDone(msg)
+
+	case listsMsg:
+		m.applyLists(msg)
+		return m, nil
+
+	case extEditDoneMsg:
+		return m.onExtEditDone(msg), nil
+
+	case savedMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		m.q.name, m.q.path, m.q.status = msg.name, msg.path, "saved "+msg.name
+		m.q.ed.dirty = false
+		return m, m.loadLists()
+
+	case tea.PasteMsg:
+		if m.modal == modalNone && m.focus == panelMain && m.mainTab == mainQuery && !m.q.focusResults {
+			if !m.q.ed.insert {
+				m.q.ed.snapshot()
+			}
+			m.q.ed.insert = true
+			m.q.ed.insertText(msg.Content)
+			return m, nil
+		}
+
+	case tea.KeyPressMsg:
+		return m.onKey(msg)
+	}
+	if m.modal == modalPassword {
+		var cmd tea.Cmd
+		m.pwInput, cmd = m.pwInput.Update(msg)
+		return m, cmd
+	}
+	if m.usesInput() {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) usesInput() bool {
+	switch m.modal {
+	case modalCommand, modalSaveName:
+		return true
+	case modalConfirmSQL:
+		return m.confirm != nil && m.confirm.target != ""
+	}
+	return false
+}
+
+func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
+	var stopped *docker.StoppedError
+	if errors.As(msg.err, &stopped) {
+		p := msg.p
+		p.containerID = stopped.ID
+		m.pending = &p
+		m.modal = modalConfirmStart
+		m.modalText = fmt.Sprintf("Container %s is stopped. Start it? (y/n)", stopped.Name)
+		return m, nil
+	}
+	var hk *sshx.HostKeyUnknownError
+	if errors.As(msg.err, &hk) {
+		m.connecting = ""
+		return m.showError(fmt.Errorf("Unknown host key for %s (%s).\nRun 'ssh %s' once to verify and accept it.", hk.Host, hk.Fingerprint, hk.Host)), nil
+	}
+	if msg.err != nil {
+		m.connecting = ""
+		return m.showError(fmt.Errorf("%s: %w", msg.p.conn.DisplayName(), msg.err)), nil
+	}
+	if msg.p.fromPrompt && msg.p.conn.Password == "keyring" {
+		if err := m.be.SavePassword(msg.p.conn.ID, msg.p.pw); err != nil {
+			m = m.showError(fmt.Errorf("connected, but saving the password to the keyring failed: %w", err))
+		}
+	}
+	if m.sess != nil {
+		m.sess.Close()
+	}
+	c := msg.p.conn
+	m.active, m.sess, m.connecting = &c, msg.sess, ""
+	m.database, m.tables = "", nil
+	m.tableList.setItems(nil)
+	m.grid = grid{seq: m.grid.seq + 1}
+	if m.q.cancel != nil {
+		m.q.cancel()
+	}
+	m.q = queryState{ed: newEditor(""), runSeq: m.q.runSeq + 1}
+	m.mainTab = mainData
+	m.rebuildConnList()
+	m.focus, m.lastSide = panelTables, panelTables
+	return m, tea.Batch(loadTables(m.sess, c.Database), m.loadLists())
+}
+
+func (m *Model) rebuildConnList() {
+	sel := m.connList.selected()
+	var items []item
+	for _, c := range m.conns {
+		glyph := map[config.Transport]string{config.Docker: "docker", config.SSH: "ssh", config.Socket: "sock"}[c.Transport]
+		right := strings.TrimSpace(c.Group + " " + glyph)
+		title := c.DisplayName()
+		if m.active != nil && m.active.ID == c.ID {
+			title = "● " + title
+		} else {
+			title = "  " + title
+		}
+		items = append(items, item{Title: title, Right: right})
+	}
+	m.connList.items = items
+	if sel >= 0 {
+		m.connList.selectIndex(sel)
+	}
+}
+
+func (m *Model) rebuildTableList() {
+	var items []item
+	for _, t := range m.tables {
+		if t.Kind == "table" {
+			items = append(items, item{Title: t.Name, Right: humanRows(t.ApproxRows)})
+		}
+	}
+	for _, t := range m.tables {
+		if t.Kind == "view" {
+			items = append(items, item{Title: t.Name, Right: "view", Dim: true})
+		}
+	}
+	m.tableList.setItems(items)
+}
+
+func (m *Model) selectedTable() (db.Table, bool) {
+	i := m.tableList.selected()
+	if i < 0 {
+		return db.Table{}, false
+	}
+	name := m.tableList.items[i].Title
+	for _, t := range m.tables {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return db.Table{}, false
+}
+
+func (m *Model) schedulePreview() tea.Cmd {
+	m.previewSeq++
+	seq := m.previewSeq
+	return tea.Tick(previewDelay, func(time.Time) tea.Msg { return previewMsg{seq} })
+}
+
+func (m *Model) openSelectedTable() tea.Cmd {
+	t, ok := m.selectedTable()
+	if !ok || m.sess == nil {
+		return nil
+	}
+	if m.grid.table == t.Name && m.grid.db == m.database && m.grid.err == nil {
+		return nil
+	}
+	m.grid.reset(m.database, t.Name, t.ApproxRows)
+	return loadCols(m.sess, m.grid.seq, m.database, t.Name)
+}
+
+// ---- keys ----
+
+func (m Model) context() keymap.Context {
+	switch m.focus {
+	case panelConns:
+		return keymap.Connections
+	case panelTables:
+		return keymap.Tables
+	case panelQuery:
+		return keymap.Queries
+	case panelMain:
+		if m.mainTab == mainQuery && !m.q.focusResults {
+			return keymap.Query
+		}
+		return keymap.Grid
+	}
+	return keymap.Universal
+}
+
+// activeGrid is the grid shown in the main view.
+func (m *Model) activeGrid() *grid {
+	if m.mainTab == mainQuery {
+		return &m.q.res
+	}
+	return &m.grid
+}
+
+func (m *Model) focusedList() *listPanel {
+	switch m.focus {
+	case panelConns:
+		return &m.connList
+	case panelTables:
+		return &m.tableList
+	case panelQuery:
+		if m.q3Tab == q3History {
+			return &m.histList
+		}
+		return &m.savedList
+	}
+	return nil
+}
+
+func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	if key == "ctrl+c" && m.q.running && m.q.cancel != nil {
+		m.q.cancel()
+		return m, nil
+	}
+	if m.modal != modalNone {
+		return m.onModalKey(k)
+	}
+	if l := m.focusedList(); l != nil && l.filtering {
+		switch key {
+		case "esc":
+			l.filter, l.filtering = "", false
+		case "enter":
+			l.filtering = false
+		case "backspace":
+			if r := []rune(l.filter); len(r) > 0 {
+				l.filter = string(r[:len(r)-1])
+			}
+		default:
+			if k.Text != "" {
+				l.filter += k.Text
+			}
+		}
+		l.cursor = 0
+		if m.focus == panelTables {
+			return m, m.schedulePreview()
+		}
+		return m, nil
+	}
+
+	if m.focus == panelMain && m.mainTab == mainQuery && !m.q.focusResults {
+		return m.onEditorKey(k)
+	}
+
+	action, ok := m.km.Match(m.context(), key)
+	if !ok {
+		return m, nil
+	}
+	a := string(action)
+
+	if m.focus == panelMain {
+		g := m.activeGrid()
+		if kind, fetch := g.action(a); fetch {
+			if m.sess == nil || g.static {
+				return m, nil
+			}
+			req, ok := g.request(kind)
+			if !ok {
+				return m, nil
+			}
+			g.loading = true
+			return m, fetchPage(m.sess, g.seq, kind, req)
+		}
+		switch a {
+		case "record":
+			if len(g.rows) > 0 {
+				m.modal, m.modalScroll = modalRecord, 0
+			}
+			return m, nil
+		case "switch_pane":
+			if m.mainTab == mainQuery {
+				m.q.focusResults = false
+			}
+			return m, nil
+		}
+	}
+	return m.universalAction(a)
+}
+
+func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
+	switch a {
+	case "quit":
+		if m.q.cancel != nil {
+			m.q.cancel()
+		}
+		if m.sess != nil {
+			m.sess.Close()
+		}
+		return m, tea.Quit
+	case "focus_1":
+		m.setFocus(panelConns)
+	case "focus_2":
+		m.setFocus(panelTables)
+	case "focus_3":
+		m.setFocus(panelQuery)
+	case "focus_main":
+		m.setFocus(panelMain)
+	case "next_panel", "prev_panel":
+		d := 1
+		if a == "prev_panel" {
+			d = len(panelRing) - 1
+		}
+		for i, p := range panelRing {
+			if p == m.focus {
+				m.setFocus(panelRing[(i+d)%len(panelRing)])
+				break
+			}
+		}
+	case "prev_tab", "next_tab":
+		switch m.focus {
+		case panelMain:
+			m.mainTab = 1 - m.mainTab
+		case panelQuery:
+			m.q3Tab = 1 - m.q3Tab
+		}
+	case "back":
+		if m.focus == panelMain {
+			m.setFocus(m.lastSide)
+		} else if l := m.focusedList(); l != nil {
+			l.filter = ""
+		}
+	case "help":
+		m.modal, m.modalScroll = modalHelp, 0
+	case "log":
+		if m.sess != nil {
+			m.modal, m.modalScroll = modalLog, 1<<30
+		}
+	case "command":
+		if m.sess != nil {
+			m.modal = modalCommand
+			m.input.SetValue("")
+			m.input.Prompt = ": "
+			m.input.EchoMode = 0
+			m.input.Focus()
+		}
+	case "screen_next":
+		m.screenMode = (m.screenMode + 1) % 3
+	case "screen_prev":
+		m.screenMode = (m.screenMode + 2) % 3
+	case "filter":
+		if l := m.focusedList(); l != nil {
+			l.filtering = true
+		}
+	case "down", "up":
+		if l := m.focusedList(); l != nil {
+			d := 1
+			if a == "up" {
+				d = -1
+			}
+			if l.move(d) && m.focus == panelTables {
+				return m, m.schedulePreview()
+			}
+		}
+	case "connect", "enter", "open_query":
+		switch m.focus {
+		case panelConns:
+			i := m.connList.selected()
+			if i < 0 || m.connecting != "" {
+				return m, nil
+			}
+			c := m.conns[i]
+			m.connecting = c.ID
+			return m, m.resolvePassword(c)
+		case panelTables:
+			cmd := m.openSelectedTable()
+			m.mainTab = mainData
+			m.setFocus(panelMain)
+			return m, cmd
+		case panelQuery:
+			if m.q3Tab == q3Saved {
+				if i := m.savedList.selected(); i >= 0 {
+					q := m.saved[i]
+					b, err := os.ReadFile(q.Path)
+					if err != nil {
+						return m.showError(err), nil
+					}
+					m.openQuery(strings.TrimSuffix(string(b), "\n"), q.Name, q.Path)
+				}
+			} else if i := m.histList.selected(); i >= 0 {
+				m.openQuery(m.history[i].SQL, "", "")
+			}
+		case panelMain:
+			if m.mainTab == mainQuery {
+				m.q.focusResults = false
+			}
+		}
+	case "open":
+		cmd := m.openSelectedTable()
+		m.mainTab = mainData
+		m.setFocus(panelMain)
+		return m, cmd
+	case "new_query":
+		if m.sess == nil {
+			return m, nil
+		}
+		text := ""
+		if m.focus == panelTables {
+			if t, ok := m.selectedTable(); ok {
+				text = "SELECT *\nFROM " + db.QuoteIdent(t.Name) + "\nLIMIT 100;"
+			}
+		}
+		m.openQuery(text, "", "")
+		if text == "" {
+			m.q.ed.insert = true
+		}
+	case "delete_query":
+		if m.q3Tab == q3Saved {
+			if i := m.savedList.selected(); i >= 0 {
+				q := m.saved[i]
+				m.confirmDel = &q
+				m.modal = modalConfirmDelete
+			}
+		}
+	case "switch_db":
+		if m.sess != nil && len(m.dbPicker.items) > 0 {
+			m.dbPicker.filter, m.dbPicker.filtering = "", false
+			for i, it := range m.dbPicker.items {
+				if it.Title == m.database {
+					m.dbPicker.selectIndex(i)
+				}
+			}
+			m.modal = modalDBPicker
+		}
+	case "edit_config":
+		if err := m.be.EnsureConnectionsFile(); err != nil {
+			return m.showError(err), nil
+		}
+		return m, m.editConfig()
+	case "refresh":
+		switch m.focus {
+		case panelConns:
+			return m, m.loadConns()
+		case panelTables:
+			if m.sess != nil {
+				return m, loadTables(m.sess, m.database)
+			}
+		case panelQuery:
+			return m, m.loadLists()
+		case panelMain:
+			if t := m.grid.table; m.mainTab == mainData && t != "" && m.sess != nil {
+				m.grid.reset(m.grid.db, t, m.grid.approxRows)
+				return m, loadCols(m.sess, m.grid.seq, m.grid.db, t)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) setFocus(p int) {
+	m.focus = p
+	if p != panelMain {
+		m.lastSide = p
+	}
+}
+
+func (m Model) editConfig() tea.Cmd {
+	editor := os.Getenv("EDITOR")
+	if editor == "" {
+		editor = "nvim"
+		if _, err := exec.LookPath(editor); err != nil {
+			editor = "vi"
+		}
+	}
+	parts := strings.Fields(editor)
+	cmd := exec.Command(parts[0], append(parts[1:], m.be.ConnectionsPath())...)
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editorDoneMsg{err} })
+}
+
+func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := k.String()
+	switch m.modal {
+	case modalLog:
+		switch key {
+		case "j", "down":
+			m.modalScroll++
+		case "k", "up":
+			m.modalScroll = max(0, min(m.modalScroll, len(m.logLines())))
+			m.modalScroll = max(0, m.modalScroll-1)
+		default:
+			m.modal = modalNone
+		}
+	case modalCommand, modalSaveName:
+		switch key {
+		case "esc":
+			m.modal = modalNone
+			m.input.Blur()
+		case "enter":
+			v := strings.TrimSpace(m.input.Value())
+			kind := m.modal
+			m.modal = modalNone
+			m.input.Blur()
+			if v == "" {
+				return m, nil
+			}
+			if kind == modalSaveName {
+				return m, m.saveQuery(v)
+			}
+			m.mainTab = mainQuery
+			m.q.focusResults = true
+			m.setFocus(panelMain)
+			return m.startRun(v, false)
+		default:
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(k)
+			return m, cmd
+		}
+	case modalConfirmSQL:
+		c := m.confirm
+		if c == nil {
+			m.modal = modalNone
+			return m, nil
+		}
+		if c.target == "" {
+			m.modal, m.confirm = modalNone, nil
+			if key == "y" {
+				return m.execRun(c.sql, c.all)
+			}
+			return m, nil
+		}
+		switch key {
+		case "esc":
+			m.modal, m.confirm = modalNone, nil
+			m.input.Blur()
+		case "enter":
+			ok := m.input.Value() == c.target
+			m.modal, m.confirm = modalNone, nil
+			m.input.Blur()
+			if ok {
+				return m.execRun(c.sql, c.all)
+			}
+			m.q.res.setMessage(m.st.Error.Render("not run: confirmation did not match " + c.target))
+		default:
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(k)
+			return m, cmd
+		}
+	case modalConfirmDelete:
+		q := m.confirmDel
+		m.modal, m.confirmDel = modalNone, nil
+		if key == "y" && q != nil {
+			if err := store.DeleteQuery(q.Path); err != nil {
+				return m.showError(err), nil
+			}
+			if m.q.path == q.Path {
+				m.q.path, m.q.name = "", ""
+			}
+			return m, m.loadLists()
+		}
+	case modalError:
+		m.modal = modalNone
+	case modalHelp:
+		switch key {
+		case "j", "down":
+			m.modalScroll++
+		case "k", "up":
+			m.modalScroll = max(0, m.modalScroll-1)
+		default:
+			m.modal = modalNone
+		}
+	case modalRecord:
+		switch key {
+		case "j", "down":
+			m.modalScroll++
+		case "k", "up":
+			m.modalScroll = max(0, m.modalScroll-1)
+		case "esc", "q", "enter":
+			m.modal = modalNone
+		}
+	case modalPassword:
+		switch key {
+		case "esc":
+			m.modal, m.pending, m.connecting = modalNone, nil, ""
+			m.pwInput.Blur()
+			return m, nil
+		case "enter":
+			p := *m.pending
+			p.pw = m.pwInput.Value()
+			m.modal, m.pending = modalNone, nil
+			m.pwInput.Blur()
+			return m, m.connect(p)
+		}
+		var cmd tea.Cmd
+		m.pwInput, cmd = m.pwInput.Update(k)
+		return m, cmd
+	case modalConfirmStart:
+		p := m.pending
+		m.modal, m.pending = modalNone, nil
+		if key == "y" && p != nil {
+			return m, m.startContainer(*p)
+		}
+		m.connecting = ""
+	case modalDBPicker:
+		l := &m.dbPicker
+		if l.filtering {
+			switch key {
+			case "esc":
+				l.filter, l.filtering = "", false
+			case "enter":
+				l.filtering = false
+			case "backspace":
+				if r := []rune(l.filter); len(r) > 0 {
+					l.filter = string(r[:len(r)-1])
+				}
+			default:
+				if k.Text != "" {
+					l.filter += k.Text
+				}
+			}
+			l.cursor = 0
+			return m, nil
+		}
+		switch key {
+		case "j", "down":
+			l.move(1)
+		case "k", "up":
+			l.move(-1)
+		case "/":
+			l.filtering = true
+		case "esc", "q":
+			m.modal = modalNone
+		case "enter", "space":
+			m.modal = modalNone
+			if i := l.selected(); i >= 0 && m.sess != nil {
+				return m, loadTables(m.sess, l.items[i].Title)
+			}
+		}
+	}
+	return m, nil
+}
+
+// ---- view ----
+
+func (m Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.WindowTitle = "omasql"
+	return v
+}
+
+func (m Model) render() string {
+	if m.w == 0 || m.h == 0 {
+		return ""
+	}
+	bodyH := m.h - 2
+	header := m.headerLine()
+	footer := m.footerLine()
+
+	var body string
+	switch {
+	case m.screenMode == 2:
+		body = m.panelView(m.focus, m.w, bodyH)
+	default:
+		sw := m.sideWidth()
+		side := m.sideView(sw, bodyH)
+		main := m.panelView(panelMain, m.w-sw, bodyH)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, side, main)
+	}
+	screen := lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+	if m.modal != modalNone {
+		screen = m.overlay(screen)
+	}
+	return screen
+}
+
+func (m Model) headerLine() string {
+	s := " " + m.st.TitleFocused.Render("omasql")
+	if m.active != nil {
+		c := m.active
+		badge := strings.ToUpper(c.Env)
+		if c.IsReadOnly() {
+			badge += " · RO"
+		}
+		s += m.st.Muted.Render(" ─ ") + m.st.Badge(c.Color, "● "+c.DisplayName()+" ["+badge+"]")
+		if m.sess != nil {
+			info := m.sess.Info()
+			s += m.st.Muted.Render(" · " + info.Target + " · " + info.ServerVersion)
+		}
+	} else if m.connecting != "" {
+		s += m.st.Muted.Render(" ─ connecting to " + m.connecting + "…")
+	}
+	return fit(s, m.w)
+}
+
+func (m Model) footerLine() string {
+	ctx := m.context()
+	type hint struct {
+		action keymap.Action
+		label  string
+	}
+	var hints []hint
+	switch m.focus {
+	case panelConns:
+		hints = []hint{{"connect", "connect"}, {"edit_config", "edit"}, {"filter", "filter"}}
+	case panelTables:
+		hints = []hint{{"open", "open"}, {"switch_db", "database"}, {"filter", "filter"}}
+	case panelQuery:
+		hints = []hint{{"open_query", "open"}, {"new_query", "new"}, {"next_tab", "queries/history"}}
+		if m.q3Tab == q3Saved {
+			hints = append(hints, hint{"delete_query", "delete"})
+		}
+	case panelMain:
+		switch {
+		case m.mainTab == mainQuery && !m.q.focusResults:
+			if m.q.ed.insert {
+				hints = []hint{{"run_all", "run all"}, {"save", "save"}}
+			} else {
+				hints = []hint{{"run", "run"}, {"run_all", "run all"}, {"external_editor", "$EDITOR"}, {"save", "save"}, {"switch_pane", "results"}, {"back", "back"}}
+			}
+		case m.mainTab == mainQuery:
+			hints = []hint{{"record", "record"}, {"switch_pane", "editor"}, {"back", "back"}}
+		default:
+			hints = []hint{{"page_next", "next page"}, {"page_prev", "prev page"}, {"record", "record"}, {"back", "back"}}
+		}
+		hints = append(hints, hint{"next_tab", "data/query"})
+	}
+	if m.focus != panelMain {
+		hints = append(hints, hint{"next_panel", "panel"}, hint{"enter", "enter"})
+	}
+	if m.focus == panelMain && m.mainTab == mainQuery && !m.q.focusResults {
+		hints = append(hints, hint{"help", "keys"})
+	} else {
+		hints = append(hints, hint{"command", "sql"}, hint{"log", "log"}, hint{"help", "keys"}, hint{"quit", "quit"})
+	}
+	var parts []string
+	for _, h := range hints {
+		k := m.km.Key(ctx, h.action)
+		if k == "?" && ctx == keymap.Query {
+			k = m.km.Key(keymap.Query, h.action)
+		}
+		parts = append(parts, m.st.FooterKey.Render(k)+" "+m.st.Footer.Render(h.label))
+	}
+	if m.q.running {
+		parts = append([]string{m.st.Error.Render("● running — ctrl+c cancels")}, parts...)
+	}
+	if l := m.focusedList(); l != nil && (l.filtering || l.filter != "") {
+		parts = append([]string{m.st.FooterKey.Render("/") + m.st.Text.Render(l.filter+"▏")}, parts...)
+	}
+	return fit(" "+strings.Join(parts, "  "), m.w)
+}
+
+func (m Model) sideView(w, h int) string {
+	connH := 3
+	if m.focus == panelConns {
+		connH = min(max(len(m.connList.items)+2, 3), max(3, h/2))
+	}
+	queryH := 3
+	if m.focus == panelQuery {
+		queryH = max(5, h/3)
+	}
+	tablesH := max(3, h-connH-queryH)
+	return lipgloss.JoinVertical(lipgloss.Left,
+		m.panelViewH(panelConns, w, connH),
+		m.panelViewH(panelTables, w, tablesH),
+		m.panelViewH(panelQuery, w, queryH),
+	)
+}
+
+func (m Model) panelView(p, w, h int) string { return m.panelViewH(p, w, h) }
+
+func (m Model) panelViewH(p, w, h int) string {
+	focused := m.focus == p
+	inner := w - 2
+	ih := h - 2
+	switch p {
+	case panelConns:
+		title := "[1] Connections"
+		if m.connecting != "" {
+			title += " — connecting…"
+		}
+		var lines []string
+		if len(m.conns) == 0 {
+			lines = []string{m.st.Muted.Render(fmt.Sprintf(" No connections — press %s", m.km.Key(keymap.Connections, "edit_config")))}
+		} else if !focused && ih == 1 {
+			name := "not connected"
+			if m.active != nil {
+				name = "● " + m.active.DisplayName()
+			}
+			lines = []string{" " + name}
+		} else {
+			lines = m.connList.lines(m.st, inner, ih, focused)
+		}
+		return box(m.st, title, lines, w, h, focused)
+	case panelTables:
+		title := "[2] Tables"
+		if m.database != "" {
+			title += ": " + m.database
+		}
+		var lines []string
+		if m.sess == nil {
+			lines = []string{m.st.Muted.Render(" not connected")}
+		} else {
+			lines = m.tableList.lines(m.st, inner, ih, focused)
+		}
+		return box(m.st, title, lines, w, h, focused)
+	case panelQuery:
+		title := "[3] " + m.tabTitle([]string{"Queries", "History"}, m.q3Tab, focused)
+		var lines []string
+		switch {
+		case m.sess == nil:
+			lines = []string{m.st.Muted.Render(" not connected")}
+		case m.q3Tab == q3Saved && len(m.savedList.items) == 0:
+			lines = []string{m.st.Muted.Render(fmt.Sprintf(" no saved queries — %s new, %s save", m.km.Key(keymap.Queries, "new_query"), m.km.Key(keymap.Query, "save")))}
+		case m.q3Tab == q3History && len(m.histList.items) == 0:
+			lines = []string{m.st.Muted.Render(" no history yet")}
+		case !focused && ih == 1:
+			l := m.focusedListFor(panelQuery)
+			lines = []string{m.st.Muted.Render(fmt.Sprintf(" %d items", len(l.items)))}
+		default:
+			lines = m.focusedListFor(panelQuery).lines(m.st, inner, ih, focused)
+		}
+		return box(m.st, title, lines, w, h, focused)
+	case panelMain:
+		title := "[0] " + m.tabTitle([]string{"Data", "Query"}, m.mainTab, focused)
+		if m.mainTab == mainData {
+			g := m.grid
+			if g.table != "" {
+				title += " ─ " + g.db + "." + g.table
+			}
+			return box(m.st, title, g.lines(m.st, inner, ih, focused), w, h, focused)
+		}
+		if m.q.name != "" {
+			title += " ─ " + m.q.name
+			if m.q.ed.dirty {
+				title += " ●"
+			}
+		}
+		return box(m.st, title, m.queryLines(inner, ih, focused), w, h, focused)
+	}
+	return ""
+}
+
+func (m Model) tabTitle(names []string, active int, focused bool) string {
+	parts := make([]string, len(names))
+	for i, n := range names {
+		if i == active {
+			parts[i] = n
+		} else {
+			parts[i] = m.st.Muted.Render(n)
+		}
+	}
+	return strings.Join(parts, m.st.Muted.Render(" ─ "))
+}
+
+func (m *Model) focusedListFor(p int) *listPanel {
+	if p == panelQuery && m.q3Tab == q3History {
+		return &m.histList
+	}
+	return &m.savedList
+}
+
+// queryLines renders the editor above its results.
+func (m Model) queryLines(w, h int, focused bool) []string {
+	edH := max(3, h*2/5)
+	resH := max(1, h-edH-1)
+	edFocused := focused && !m.q.focusResults
+	out := m.q.ed.render(m.st, w, edH, edFocused)
+	mode := m.q.ed.modeName()
+	if edFocused {
+		mode = m.st.FooterKey.Render(mode)
+	} else {
+		mode = m.st.Muted.Render(mode)
+	}
+	sep := "─ " + mode + " "
+	if m.q.running {
+		sep += m.st.Muted.Render("running… ")
+	} else if m.q.status != "" {
+		sep += m.st.Muted.Render(m.q.status + " ")
+	}
+	out = append(out, m.st.Border.Render(sep+strings.Repeat("─", max(0, w-lipgloss.Width(sep)))))
+	g := m.q.res
+	if g.table == "" {
+		g.setMessage(m.st.Muted.Render(fmt.Sprintf("%s runs the statement under the cursor · %s runs everything",
+			m.km.Key(keymap.Query, "run"), m.km.Key(keymap.Query, "run_all"))))
+	}
+	out = append(out, g.lines(m.st, w, resH, focused && m.q.focusResults)...)
+	return out
+}
+
+func (m Model) logLines() []string {
+	if m.sess == nil {
+		return nil
+	}
+	var out []string
+	for _, e := range m.sess.Log() {
+		line := m.st.Muted.Render(e.At.Format("15:04:05")+fmt.Sprintf(" %5dms ", e.Took.Milliseconds())) + oneLine(e.SQL)
+		out = append(out, line)
+		if e.Err != "" {
+			out = append(out, "         "+m.st.Error.Render(oneLine(e.Err)))
+		}
+	}
+	if len(out) == 0 {
+		out = []string{m.st.Muted.Render("no queries yet")}
+	}
+	return out
+}
+
+func (m Model) overlay(screen string) string {
+	var title string
+	var lines []string
+	mw := min(m.w-4, 80)
+	switch m.modal {
+	case modalError:
+		title = "Error"
+		for _, l := range strings.Split(m.modalText, "\n") {
+			lines = append(lines, strings.Split(lipgloss.Wrap(l, mw-4, " "), "\n")...)
+		}
+		for i := range lines {
+			lines[i] = m.st.Error.Render(lines[i])
+		}
+		lines = append(lines, "", m.st.Muted.Render("press any key"))
+	case modalConfirmStart:
+		title = "Docker"
+		lines = []string{m.modalText}
+	case modalPassword:
+		title = "Connect"
+		name := ""
+		if m.pending != nil {
+			name = m.pending.conn.DisplayName()
+		}
+		lines = []string{name, "", m.pwInput.View(), "", m.st.Muted.Render("enter connect · esc cancel")}
+		if m.pending != nil && m.pending.conn.Password == "keyring" {
+			lines = append(lines, m.st.Muted.Render("saved to keyring after a successful connect"))
+		}
+	case modalDBPicker:
+		title = "Database"
+		h := min(len(m.dbPicker.items), m.h-8)
+		lines = m.dbPicker.lines(m.st, mw-4, max(h, 1), true)
+		if m.dbPicker.filtering || m.dbPicker.filter != "" {
+			lines = append([]string{"/" + m.dbPicker.filter + "▏"}, lines...)
+		}
+	case modalHelp:
+		title = "Keybindings"
+		lines = m.helpLines()
+	case modalRecord:
+		title = "Record"
+		lines = m.activeGrid().record(m.st, mw-4)
+	case modalCommand:
+		title = "Run SQL"
+		lines = []string{m.input.View(), "", m.st.Muted.Render("enter run · esc cancel")}
+	case modalSaveName:
+		title = "Save query"
+		lines = []string{m.input.View(), "", m.st.Muted.Render("saved as .sql under ~/.config/omasql/queries/" + m.connID())}
+	case modalConfirmDelete:
+		title = "Delete"
+		if m.confirmDel != nil {
+			lines = []string{"Delete saved query " + m.confirmDel.Name + "? (y/n)"}
+		}
+	case modalConfirmSQL:
+		title = "Confirm"
+		if c := m.confirm; c != nil {
+			for _, r := range c.reasons {
+				lines = append(lines, m.st.Error.Render("⚠ "+r))
+			}
+			lines = append(lines, "", m.st.Muted.Render(oneLine(c.sql)), "")
+			if c.target == "" {
+				lines = append(lines, "Run it? (y/n)")
+			} else {
+				lines = append(lines, "Type "+m.st.FooterKey.Render(c.target)+" to run it on "+m.active.DisplayName()+":", m.input.View())
+			}
+		}
+	case modalLog:
+		title = "Command log"
+		mw = m.w - 8
+		lines = m.logLines()
+	}
+	maxH := m.h - 6
+	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog) && len(lines) > maxH {
+		s := min(m.modalScroll, len(lines)-maxH)
+		lines = lines[s : s+maxH]
+	}
+	w := mw
+	for _, l := range lines {
+		w = max(w, min(lipgloss.Width(l)+4, m.w-4))
+	}
+	if m.modal == modalLog {
+		w = m.w - 4
+		lines2 := make([]string, len(lines))
+		for i, l := range lines {
+			lines2[i] = fit(l, w-2)
+		}
+		lines = lines2
+	}
+	if m.modal != modalRecord && m.modal != modalHelp && m.modal != modalDBPicker && m.modal != modalLog {
+		w = 0
+		for _, l := range lines {
+			w = max(w, lipgloss.Width(l))
+		}
+		w = min(max(w+4, 40), m.w-4)
+	}
+	b := box(m.st, title, lines, w, len(lines)+2, true)
+	return placeOver(screen, b, m.w, m.h)
+}
+
+func (m Model) helpLines() []string {
+	var out []string
+	add := func(ctx keymap.Context, label string) {
+		out = append(out, m.st.TitleFocused.Render(label))
+		for _, e := range m.km.Help(ctx) {
+			out = append(out, "  "+m.st.FooterKey.Render(fit(strings.Join(e.Keys, " "), 18))+" "+e.Desc)
+		}
+		out = append(out, "")
+	}
+	switch m.focus {
+	case panelConns:
+		add(keymap.Connections, "Connections")
+	case panelTables:
+		add(keymap.Tables, "Tables")
+	case panelQuery:
+		add(keymap.Queries, "Queries / History")
+	case panelMain:
+		if m.mainTab == mainQuery && !m.q.focusResults {
+			add(keymap.Query, "Query editor (normal mode)")
+			out = append(out, m.st.Muted.Render("  vim: h j k l w b e 0 ^ $ gg G · i a I A o O · x D C J · dd yy cc dw cw p P · u ctrl+r"), "")
+		} else {
+			add(keymap.Grid, "Grid")
+			out = append(out, m.st.Muted.Render("  g g = first row"), "")
+		}
+	}
+	add(keymap.Universal, "Global")
+	return out
+}
+
+// placeOver centres fg on top of bg.
+func placeOver(bg, fg string, w, h int) string {
+	fgLines := strings.Split(fg, "\n")
+	bgLines := strings.Split(bg, "\n")
+	fw := lipgloss.Width(fg)
+	x := max(0, (w-fw)/2)
+	y := max(0, (h-len(fgLines))/2)
+	for i, l := range fgLines {
+		row := y + i
+		if row >= len(bgLines) {
+			break
+		}
+		bl := bgLines[row]
+		left := ansiCut(bl, 0, x)
+		right := ansiCut(bl, x+fw, w)
+		bgLines[row] = left + l + right
+	}
+	return strings.Join(bgLines, "\n")
+}

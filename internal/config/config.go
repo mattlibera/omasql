@@ -1,0 +1,221 @@
+// Package config loads saved connections from ~/.config/omasql/connections.toml.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+type Transport string
+
+const (
+	TCP    Transport = "tcp"
+	Socket Transport = "socket"
+	Docker Transport = "docker"
+	SSH    Transport = "ssh"
+)
+
+type SSHOpts struct {
+	Host string `toml:"host"`
+}
+
+type DockerOpts struct {
+	Container      string `toml:"container"`
+	ComposeProject string `toml:"compose_project"`
+	Service        string `toml:"service"`
+}
+
+type Connection struct {
+	ID        string      `toml:"id"`
+	Name      string      `toml:"name"`
+	Group     string      `toml:"group"`
+	Color     string      `toml:"color"`
+	Env       string      `toml:"env"`
+	ReadOnly  *bool       `toml:"readonly"`
+	Transport Transport   `toml:"transport"`
+	Host      string      `toml:"host"`
+	Port      int         `toml:"port"`
+	Socket    string      `toml:"socket"`
+	User      string      `toml:"user"`
+	Database  string      `toml:"database"`
+	Password  string      `toml:"password"`
+	SSL       string      `toml:"ssl"`
+	SSH       *SSHOpts    `toml:"ssh"`
+	Docker    *DockerOpts `toml:"docker"`
+}
+
+// IsReadOnly returns the explicit readonly value, or true for production.
+func (c Connection) IsReadOnly() bool {
+	if c.ReadOnly != nil {
+		return *c.ReadOnly
+	}
+	return c.Env == "production"
+}
+
+// DisplayName falls back to the ID.
+func (c Connection) DisplayName() string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return c.ID
+}
+
+func (c *Connection) applyDefaults() {
+	if c.Transport == "" {
+		c.Transport = TCP
+	}
+	if c.Port == 0 {
+		c.Port = 3306
+	}
+	if c.SSL == "" {
+		c.SSL = "preferred"
+	}
+	if c.Env == "" {
+		c.Env = "local"
+	}
+	if c.Password == "" {
+		c.Password = "prompt"
+	}
+	if c.Host == "" && (c.Transport == TCP || c.Transport == SSH) {
+		c.Host = "127.0.0.1"
+	}
+}
+
+var validSSL = map[string]bool{"disabled": true, "preferred": true, "required": true, "verify-ca": true, "verify-full": true}
+var validEnv = map[string]bool{"local": true, "staging": true, "production": true}
+
+func (c Connection) Validate() error {
+	if c.ID == "" {
+		return errors.New("connection is missing an id")
+	}
+	wrap := func(format string, a ...any) error {
+		return fmt.Errorf("connection %q: %s", c.ID, fmt.Sprintf(format, a...))
+	}
+	switch c.Transport {
+	case TCP, Socket:
+	case Docker:
+		d := c.Docker
+		if d == nil || (d.Container == "" && (d.ComposeProject == "" || d.Service == "")) {
+			return wrap("docker transport needs [connection.docker] container, or compose_project and service")
+		}
+	case SSH:
+		if c.SSH == nil || c.SSH.Host == "" {
+			return wrap("ssh transport needs [connection.ssh] host")
+		}
+	default:
+		return wrap("unknown transport %q (want tcp, socket, docker or ssh)", c.Transport)
+	}
+	if !validSSL[c.SSL] {
+		return wrap("unknown ssl mode %q", c.SSL)
+	}
+	if !validEnv[c.Env] {
+		return wrap("unknown env %q (want local, staging or production)", c.Env)
+	}
+	switch {
+	case c.Password == "keyring", c.Password == "prompt", c.Password == "none":
+	case strings.HasPrefix(c.Password, "cmd:"):
+		if strings.TrimSpace(strings.TrimPrefix(c.Password, "cmd:")) == "" {
+			return wrap("password cmd: is empty")
+		}
+	default:
+		return wrap("password must be keyring, prompt, none or cmd:<command> (never the password itself)")
+	}
+	return nil
+}
+
+// Dir is $XDG_CONFIG_HOME/omasql, defaulting to ~/.config/omasql.
+func Dir() string {
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "omasql")
+}
+
+func ConnectionsPath() string { return filepath.Join(Dir(), "connections.toml") }
+
+// LoadConnections reads and validates the connections file. A missing file
+// is not an error.
+func LoadConnections(path string) ([]Connection, error) {
+	var f struct {
+		Connection []Connection `toml:"connection"`
+	}
+	if _, err := toml.DecodeFile(path, &f); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []Connection{}, nil
+		}
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	seen := map[string]bool{}
+	for i := range f.Connection {
+		c := &f.Connection[i]
+		c.applyDefaults()
+		if err := c.Validate(); err != nil {
+			return nil, err
+		}
+		if seen[c.ID] {
+			return nil, fmt.Errorf("duplicate connection id %q", c.ID)
+		}
+		seen[c.ID] = true
+	}
+	if f.Connection == nil {
+		return []Connection{}, nil
+	}
+	return f.Connection, nil
+}
+
+func Find(conns []Connection, id string) (Connection, bool) {
+	for _, c := range conns {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Connection{}, false
+}
+
+// ExampleFile is written by `e` when no connections file exists yet.
+const ExampleFile = `# omasql connections. Passwords are never stored here:
+# password = "keyring" | "prompt" | "none" | "cmd:<shell command>"
+#
+# [[connection]]
+# id        = "local"
+# name      = "Local MySQL"
+# group     = "Local"
+# transport = "tcp"          # tcp | socket | docker | ssh
+# host      = "127.0.0.1"
+# port      = 3306
+# user      = "root"
+# database  = "app"
+# password  = "keyring"
+#
+# [[connection]]
+# id        = "shop-sail"
+# name      = "shop (Sail)"
+# transport = "docker"
+# user      = "sail"
+# database  = "laravel"
+# password  = "keyring"
+# [connection.docker]
+# compose_project = "shop"
+# service         = "mysql"
+#
+# [[connection]]
+# id        = "acme-prod"
+# name      = "Acme — Production"
+# group     = "Acme"
+# color     = "red"
+# env       = "production"   # production => read-only by default
+# transport = "ssh"
+# host      = "127.0.0.1"    # as seen from the ssh host
+# user      = "app"
+# database  = "acme"
+# password  = "cmd:op read op://Dev/acme-db/password"
+# [connection.ssh]
+# host = "acme-bastion"      # alias from ~/.ssh/config
+`

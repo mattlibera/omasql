@@ -1,0 +1,231 @@
+// Package db opens MySQL/MariaDB sessions over any transport and reads schema and rows.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"golang.org/x/crypto/ssh"
+
+	"omasql/internal/config"
+	"omasql/internal/docker"
+)
+
+type DockerAPI interface {
+	List(ctx context.Context) ([]docker.Container, error)
+	Inspect(ctx context.Context, id string) (docker.Container, error)
+}
+
+type Deps struct {
+	Docker  DockerAPI // may be nil if no daemon
+	SSHDial func(ctx context.Context, alias string) (*ssh.Client, error)
+}
+
+type Target struct {
+	Network, Addr string
+	Dial          func(ctx context.Context, addr string) (net.Conn, error)
+	Close         func() error
+}
+
+// Describe is a short human form, e.g. "docker 127.0.0.1:33306".
+func (t Target) Describe(c config.Connection) string {
+	return fmt.Sprintf("%s %s", c.Transport, t.Addr)
+}
+
+var socketCandidates = []string{"/run/mysqld/mysqld.sock", "/var/run/mysqld/mysqld.sock", "/tmp/mysql.sock"}
+
+func ResolveTarget(ctx context.Context, c config.Connection, d Deps) (Target, error) {
+	hostport := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
+	switch c.Transport {
+	case config.TCP:
+		return Target{Network: "tcp", Addr: hostport}, nil
+	case config.Socket:
+		if c.Socket != "" {
+			return Target{Network: "unix", Addr: c.Socket}, nil
+		}
+		for _, p := range socketCandidates {
+			if _, err := os.Stat(p); err == nil {
+				return Target{Network: "unix", Addr: p}, nil
+			}
+		}
+		return Target{}, fmt.Errorf("no MySQL socket found (tried %s); set socket = \"…\"", strings.Join(socketCandidates, ", "))
+	case config.Docker:
+		if d.Docker == nil {
+			return Target{}, errors.New("docker is not available (is the daemon running?)")
+		}
+		list, err := d.Docker.List(ctx)
+		if err != nil {
+			return Target{}, err
+		}
+		ct, err := docker.Find(list, *c.Docker)
+		if err != nil {
+			return Target{}, err
+		}
+		if ct.State != "running" {
+			return Target{}, &docker.StoppedError{ID: ct.ID, Name: ct.Name}
+		}
+		full, err := d.Docker.Inspect(ctx, ct.ID)
+		if err != nil {
+			return Target{}, err
+		}
+		addr, err := docker.Addr(full)
+		if err != nil {
+			return Target{}, err
+		}
+		return Target{Network: "tcp", Addr: addr}, nil
+	case config.SSH:
+		if d.SSHDial == nil {
+			return Target{}, errors.New("ssh dialer not configured")
+		}
+		client, err := d.SSHDial(ctx, c.SSH.Host)
+		if err != nil {
+			return Target{}, err
+		}
+		return Target{
+			Network: "tcp", Addr: hostport,
+			Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+				return client.DialContext(ctx, "tcp", addr)
+			},
+			Close: client.Close,
+		}, nil
+	}
+	return Target{}, fmt.Errorf("unknown transport %q", c.Transport)
+}
+
+func tlsMode(ssl string) string {
+	switch ssl {
+	case "disabled":
+		return "false"
+	case "required":
+		return "skip-verify"
+	case "verify-ca", "verify-full":
+		return "true"
+	}
+	return "preferred"
+}
+
+type Info struct {
+	ServerVersion string
+	IsMariaDB     bool
+	ReadOnly      bool
+	Target        string
+}
+
+type Session struct {
+	db     *sql.DB
+	target Target
+	info   Info
+	log    *cmdLog
+}
+
+var dialSeq atomic.Int64
+
+func mysqlConfig(c config.Connection, password string, t Target) *mysql.Config {
+	mc := mysql.NewConfig()
+	mc.User, mc.Passwd = c.User, password
+	mc.Net, mc.Addr = t.Network, t.Addr
+	mc.DBName = c.Database
+	mc.TLSConfig = tlsMode(c.SSL)
+	mc.Timeout = 10 * time.Second
+	mc.Params = map[string]string{}
+	mc.AllowNativePasswords = true
+	if t.Dial != nil {
+		name := fmt.Sprintf("omasql-%d", dialSeq.Add(1))
+		mysql.RegisterDialContext(name, t.Dial)
+		mc.Net = name
+	}
+	return mc
+}
+
+func openDB(ctx context.Context, mc *mysql.Config) (*sql.DB, error) {
+	conn, err := mysql.NewConnector(mc)
+	if err != nil {
+		return nil, err
+	}
+	db := sql.OpenDB(conn)
+	db.SetMaxOpenConns(4)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// Open connects and verifies the session. Read-only connections are enforced
+// server-side with transaction_read_only (tx_read_only on older MariaDB).
+func Open(ctx context.Context, c config.Connection, password string, t Target) (*Session, error) {
+	mc := mysqlConfig(c, password, t)
+	ro := c.IsReadOnly()
+	if ro {
+		mc.Params["transaction_read_only"] = "1"
+	}
+	db, err := openDB(ctx, mc)
+	var me *mysql.MySQLError
+	if ro && errors.As(err, &me) && me.Number == 1193 {
+		delete(mc.Params, "transaction_read_only")
+		mc.Params["tx_read_only"] = "1"
+		db, err = openDB(ctx, mc)
+	}
+	if err != nil {
+		if t.Close != nil {
+			t.Close()
+		}
+		return nil, err
+	}
+	s := &Session{db: db, target: t, info: Info{ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}}
+	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&s.info.ServerVersion); err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.info.IsMariaDB = strings.Contains(strings.ToLower(s.info.ServerVersion), "mariadb")
+	return s, nil
+}
+
+func (s *Session) Info() Info { return s.info }
+
+func (s *Session) DB() *sql.DB { return s.db }
+
+// query runs a logged query on the pool.
+func (s *Session) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	start := time.Now()
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	s.log.add(withArgs(q, args), time.Since(start), err)
+	return rows, err
+}
+
+func withArgs(q string, args []any) string {
+	q = strings.Join(strings.Fields(q), " ")
+	if len(args) == 0 {
+		return q
+	}
+	parts := make([]string, len(args))
+	for i, a := range args {
+		switch v := a.(type) {
+		case string:
+			parts[i] = "'" + v + "'"
+		case []byte:
+			parts[i] = fmt.Sprintf("0x%x", v)
+		default:
+			parts[i] = fmt.Sprint(v)
+		}
+	}
+	return q + "  -- args: " + strings.Join(parts, ", ")
+}
+
+func (s *Session) Close() error {
+	err := s.db.Close()
+	if s.target.Close != nil {
+		s.target.Close()
+	}
+	return err
+}

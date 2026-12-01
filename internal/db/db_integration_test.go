@@ -1,0 +1,195 @@
+//go:build integration
+
+package db
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"omasql/internal/config"
+)
+
+type server struct {
+	name    string
+	port    int
+	mariadb bool
+}
+
+var servers = []server{{"mysql", 33306, false}, {"mariadb", 33307, true}}
+
+func open(t *testing.T, s server, env string) *Session {
+	t.Helper()
+	c := config.Connection{ID: s.name, Transport: config.TCP, Host: "127.0.0.1", Port: s.port, User: "root", Database: "fixture", SSL: "preferred", Env: env}
+	tg, _ := ResolveTarget(context.Background(), c, Deps{})
+	sess, err := Open(context.Background(), c, "omasql", tg)
+	if err != nil {
+		t.Fatalf("%s: %v", s.name, err)
+	}
+	t.Cleanup(func() { sess.Close() })
+	return sess
+}
+
+func TestOpenAndReadOnly(t *testing.T) {
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		if sess.Info().IsMariaDB != s.mariadb {
+			t.Errorf("%s: IsMariaDB=%v version=%s", s.name, sess.Info().IsMariaDB, sess.Info().ServerVersion)
+		}
+		ro := open(t, s, "production")
+		if !ro.Info().ReadOnly {
+			t.Errorf("%s: production not read-only", s.name)
+		}
+		if _, err := ro.DB().Exec("CREATE TABLE fixture.should_fail (i int)"); err == nil {
+			ro.DB().Exec("DROP TABLE fixture.should_fail")
+		}
+		// DDL is not blocked by transaction_read_only; DML is.
+		if _, err := ro.DB().Exec("UPDATE fixture.users SET name = name WHERE id = 1"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "read") {
+			t.Errorf("%s: write on read-only session: %v", s.name, err)
+		}
+	}
+}
+
+func TestSchema(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		dbs, _ := sess.Databases(ctx)
+		if !contains(dbs, "fixture") || !contains(dbs, "fixture_b") || contains(dbs, "mysql") {
+			t.Errorf("%s dbs: %v", s.name, dbs)
+		}
+		tables, _ := sess.Tables(ctx, "fixture")
+		kinds := map[string]string{}
+		for _, tb := range tables {
+			kinds[tb.Name] = tb.Kind
+		}
+		if kinds["active_users"] != "view" || kinds["users"] != "table" || kinds["we`ird name"] != "table" {
+			t.Errorf("%s tables: %v", s.name, kinds)
+		}
+		cols, _ := sess.Columns(ctx, "fixture", "order_items")
+		if pk := PrimaryKey(cols); len(pk) != 2 || pk[0] != "order_id" {
+			t.Errorf("%s pk: %v", s.name, pk)
+		}
+	}
+}
+
+func TestPaging(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		cols, _ := sess.Columns(ctx, "fixture", "users")
+		req := PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 100}
+		var sizes []int
+		for {
+			p, err := sess.FetchPage(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sizes = append(sizes, len(p.Rows))
+			if p.Rows[0][2].Null != (len(sizes) == 1) && len(sizes) == 1 {
+				t.Errorf("row 1 name should be NULL")
+			}
+			if len(sizes) == 1 {
+				if string(p.Rows[1][2].Raw) != "NULL" || p.Rows[1][2].Null {
+					t.Errorf("row 2 should be the string NULL")
+				}
+				if p.Rows[2][2].Null || len(p.Rows[2][2].Raw) != 0 {
+					t.Errorf("row 3 should be empty string")
+				}
+				if !p.Rows[4][4].Binary || len(p.Rows[4][4].Raw) != 3072 {
+					t.Errorf("row 5 avatar: binary=%v len=%d", p.Rows[4][4].Binary, len(p.Rows[4][4].Raw))
+				}
+			}
+			if !p.HasMore {
+				break
+			}
+			req.After = PKValues(cols, p.Rows[len(p.Rows)-1])
+		}
+		if len(sizes) != 3 || sizes[2] != 50 {
+			t.Errorf("%s sizes %v", s.name, sizes)
+		}
+		last, _ := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 100, Last: true})
+		if string(last.Rows[len(last.Rows)-1][0].Raw) != "250" {
+			t.Errorf("last page ends with %s", last.Rows[len(last.Rows)-1][0].Raw)
+		}
+		if !last.HasMore || string(last.Rows[0][0].Raw) != "151" {
+			t.Errorf("last page should start at 151 and have rows before: %s %v", last.Rows[0][0].Raw, last.HasMore)
+		}
+		prev, _ := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 100, Before: PKValues(cols, last.Rows[0])})
+		if string(prev.Rows[0][0].Raw) != "51" || string(prev.Rows[99][0].Raw) != "150" || !prev.HasMore {
+			t.Errorf("before page: %s..%s", prev.Rows[0][0].Raw, prev.Rows[99][0].Raw)
+		}
+		wc, _ := sess.Columns(ctx, "fixture", "we`ird name")
+		if p, err := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "we`ird name", Columns: wc, Limit: 10}); err != nil || len(p.Rows) != 3 {
+			t.Errorf("odd identifiers: %v", err)
+		}
+		ac, _ := sess.Columns(ctx, "fixture", "audit_log")
+		p1, _ := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "audit_log", Columns: ac, Limit: 20})
+		p2, _ := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "audit_log", Columns: ac, Limit: 20, Offset: 20})
+		if p1.Keyset || !p1.HasMore || len(p2.Rows) != 10 || p2.HasMore {
+			t.Errorf("offset paging: %d %v %d", len(p1.Rows), p1.HasMore, len(p2.Rows))
+		}
+	}
+}
+
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRunAndCancel(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		r, err := sess.Run(ctx, "select id, name from fixture.users where id <= 3 order by id")
+		if err != nil || !r.HasRows || len(r.Rows) != 3 || r.Columns[1] != "name" {
+			t.Fatalf("%s select: %+v %v", s.name, r, err)
+		}
+		r, err = sess.Run(ctx, "select * from fixture.users a join fixture.users b limit 5000")
+		if err != nil || !r.Truncated || len(r.Rows) != MaxResultRows {
+			t.Fatalf("%s truncation: %d %v %v", s.name, len(r.Rows), r.Truncated, err)
+		}
+		r, err = sess.Run(ctx, "update fixture.users set name = name where id = 1")
+		if err != nil || r.HasRows {
+			t.Fatalf("%s exec: %+v %v", s.name, r, err)
+		}
+		cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		start := time.Now()
+		_, err = sess.Run(cctx, "select sleep(10)")
+		cancel()
+		if !errors.Is(err, ErrCancelled) {
+			t.Errorf("%s: cancelled sleep should report ErrCancelled, got %v", s.name, err)
+		}
+		// SLEEP() returns 1 when killed rather than erroring on some servers.
+		if time.Since(start) > 3*time.Second {
+			t.Fatalf("%s cancel took %v (%v)", s.name, time.Since(start), err)
+		}
+		// session still usable afterwards
+		if _, err := sess.Run(ctx, "select 1"); err != nil {
+			t.Fatalf("%s after cancel: %v", s.name, err)
+		}
+		log := sess.Log()
+		if len(log) == 0 || !strings.Contains(log[len(log)-1].SQL, "select 1") {
+			t.Fatalf("%s log: %v", s.name, log)
+		}
+		found := false
+		for _, e := range log {
+			if strings.HasPrefix(e.SQL, "KILL QUERY") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: KILL QUERY not logged", s.name)
+		}
+		_, n, err := sess.RunAll(ctx, "select 1; select 2; select nope_col from fixture.users")
+		if err == nil || n != 2 {
+			t.Errorf("%s RunAll: %d %v", s.name, n, err)
+		}
+	}
+}

@@ -1,0 +1,307 @@
+package main
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"omasql/internal/config"
+	"omasql/internal/db"
+	"omasql/internal/keymap"
+	"omasql/internal/secrets"
+	"omasql/internal/theme"
+	"omasql/internal/ui"
+)
+
+var version = "dev"
+
+func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func newRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "omasql [connection-id]",
+		Short:         "A lazygit-style MySQL/MariaDB client for the terminal",
+		Version:       version,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: false,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			initial := ""
+			if len(args) == 1 {
+				initial = args[0]
+			}
+			return runTUI(initial)
+		},
+	}
+	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd())
+	return root
+}
+
+func runTUI(initial string) error {
+	km, err := keymap.LoadFile(filepath.Join(config.Dir(), "config.toml"))
+	if err != nil {
+		return err
+	}
+	pal, _ := theme.Load()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates, _ := theme.Watch(ctx)
+	m := ui.New(ui.Options{
+		Backend: ui.NewRealBackend(), Keymap: km, Palette: pal,
+		ThemeUpdates: updates, InitialConnection: initial,
+	})
+	_, err = tea.NewProgram(m).Run()
+	return err
+}
+
+func newTestCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "test <connection-id>",
+		Short: "Check that a saved connection works",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			conns, err := config.LoadConnections(config.ConnectionsPath())
+			if err != nil {
+				return err
+			}
+			c, ok := config.Find(conns, args[0])
+			if !ok {
+				return fmt.Errorf("unknown connection %q", args[0])
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			be := ui.NewRealBackend()
+			pw, err := be.Password(ctx, c)
+			if errors.Is(err, secrets.ErrNeedsPrompt) {
+				pw, err = promptPassword(c)
+			}
+			if err != nil {
+				return err
+			}
+			start := time.Now()
+			s, err := be.Connect(ctx, c, pw)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			info := s.Info()
+			var b strings.Builder
+			fmt.Fprintf(&b, "ok %s %s", info.Target, info.ServerVersion)
+			if info.IsMariaDB {
+				b.WriteString(" (MariaDB)")
+			}
+			if info.ReadOnly {
+				b.WriteString(" read-only")
+			}
+			fmt.Fprintf(&b, " %dms", time.Since(start).Milliseconds())
+			fmt.Fprintln(cmd.OutOrStdout(), b.String())
+			return nil
+		},
+	}
+}
+
+func promptPassword(c config.Connection) (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return "", errors.New("password required but stdin is not a terminal")
+	}
+	fmt.Fprintf(os.Stderr, "password for %s: ", c.DisplayName())
+	b, err := term.ReadPassword(fd)
+	fmt.Fprintln(os.Stderr)
+	return string(b), err
+}
+
+func newLsCmd() *cobra.Command {
+	var asJSON bool
+	c := &cobra.Command{
+		Use:   "ls",
+		Short: "List saved connections",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			conns, err := config.LoadConnections(config.ConnectionsPath())
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				type row struct {
+					ID, Name, Group, Env, Transport, Database string
+					ReadOnly                                  bool
+				}
+				rows := []row{}
+				for _, c := range conns {
+					rows = append(rows, row{c.ID, c.DisplayName(), c.Group, c.Env, string(c.Transport), c.Database, c.IsReadOnly()})
+				}
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(rows)
+			}
+			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tNAME\tENV\tTRANSPORT\tDATABASE")
+			for _, c := range conns {
+				env := c.Env
+				if c.IsReadOnly() {
+					env += " (ro)"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.ID, c.DisplayName(), env, c.Transport, c.Database)
+			}
+			return tw.Flush()
+		},
+	}
+	c.Flags().BoolVar(&asJSON, "json", false, "output JSON")
+	return c
+}
+
+func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, error) {
+	conns, err := config.LoadConnections(config.ConnectionsPath())
+	if err != nil {
+		return nil, config.Connection{}, err
+	}
+	c, ok := config.Find(conns, id)
+	if !ok {
+		return nil, c, fmt.Errorf("unknown connection %q", id)
+	}
+	be := ui.NewRealBackend()
+	pw, err := be.Password(ctx, c)
+	if errors.Is(err, secrets.ErrNeedsPrompt) {
+		pw, err = promptPassword(c)
+	}
+	if err != nil {
+		return nil, c, err
+	}
+	s, err := be.Connect(ctx, c, pw)
+	return s, c, err
+}
+
+func newExecCmd() *cobra.Command {
+	var format string
+	var yes bool
+	c := &cobra.Command{
+		Use:   "exec <connection-id> [sql]",
+		Short: "Run SQL against a saved connection (reads stdin when sql is omitted)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			src := ""
+			if len(args) == 2 {
+				src = args[1]
+			} else {
+				b, err := io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return err
+				}
+				src = string(b)
+			}
+			stmts := db.SplitStatements(src)
+			if len(stmts) == 0 {
+				return errors.New("no SQL given")
+			}
+			for _, st := range stmts {
+				if k, why := db.Classify(st.Text); k == db.KindDestructive && !yes {
+					return fmt.Errorf("refusing to run without --yes: %s", why)
+				}
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
+			defer stop()
+			s, _, err := connectCLI(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			out := cmd.OutOrStdout()
+			for _, st := range stmts {
+				r, err := s.Run(ctx, st.Text)
+				if err != nil {
+					return err
+				}
+				if !r.HasRows {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%d rows affected\n", r.Affected)
+					continue
+				}
+				if err := writeResult(out, format, r); err != nil {
+					return err
+				}
+				if r.Truncated {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: output limited to %d rows\n", db.MaxResultRows)
+				}
+			}
+			return nil
+		},
+	}
+	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json")
+	c.Flags().BoolVar(&yes, "yes", false, "allow destructive statements (DROP, TRUNCATE, ALTER, UPDATE/DELETE without WHERE)")
+	return c
+}
+
+func writeResult(w io.Writer, format string, r db.Result) error {
+	cell := func(v db.Value) string {
+		if v.Null {
+			return "NULL"
+		}
+		if v.Binary {
+			return fmt.Sprintf("0x%x", v.Raw)
+		}
+		return string(v.Raw)
+	}
+	switch format {
+	case "json":
+		rows := make([]map[string]any, 0, len(r.Rows))
+		for _, row := range r.Rows {
+			m := map[string]any{}
+			for i, v := range row {
+				if v.Null {
+					m[r.Columns[i]] = nil
+				} else {
+					m[r.Columns[i]] = cell(v)
+				}
+			}
+			rows = append(rows, m)
+		}
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rows)
+	case "csv", "tsv":
+		cw := csv.NewWriter(w)
+		if format == "tsv" {
+			cw.Comma = '\t'
+		}
+		cw.Write(r.Columns)
+		for _, row := range r.Rows {
+			rec := make([]string, len(row))
+			for i, v := range row {
+				rec[i] = cell(v)
+			}
+			cw.Write(rec)
+		}
+		cw.Flush()
+		return cw.Error()
+	case "table":
+		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, strings.Join(r.Columns, "\t"))
+		for _, row := range r.Rows {
+			rec := make([]string, len(row))
+			for i, v := range row {
+				rec[i] = ui.CellText(v)
+			}
+			fmt.Fprintln(tw, strings.Join(rec, "\t"))
+		}
+		return tw.Flush()
+	}
+	return fmt.Errorf("unknown format %q", format)
+}

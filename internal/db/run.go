@@ -1,0 +1,164 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+)
+
+// MaxResultRows caps how many rows a query result keeps in memory.
+const MaxResultRows = 1000
+
+var ErrCancelled = errors.New("query cancelled")
+
+type Result struct {
+	SQL          string
+	Columns      []string
+	Rows         [][]Value
+	HasRows      bool // a result set (even if empty) rather than an exec
+	Truncated    bool
+	Affected     int64
+	LastInsertID int64
+	Took         time.Duration
+}
+
+// Run executes one statement on a dedicated connection. Cancelling ctx sends
+// KILL QUERY for that connection so the server stops work too.
+func (s *Session) Run(ctx context.Context, stmt string) (Result, error) {
+	start := time.Now()
+	res, err := s.run(ctx, stmt)
+	res.SQL, res.Took = stmt, time.Since(start)
+	s.log.add(stmt, res.Took, err)
+	return res, err
+}
+
+func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer conn.Close()
+	var id int64
+	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		return Result{}, err
+	}
+	done := make(chan struct{})
+	var once sync.Once
+	finish := func() { once.Do(func() { close(done) }) }
+	defer finish()
+	killed := false
+	var mu sync.Mutex
+	go func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			mu.Lock()
+			killed = true
+			mu.Unlock()
+			kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.db.ExecContext(kctx, fmt.Sprintf("KILL QUERY %d", id))
+			s.log.add(fmt.Sprintf("KILL QUERY %d", id), 0, nil)
+		}
+	}()
+	// The statement itself runs without ctx: cancellation goes through KILL
+	// so the connection stays usable and the server actually stops.
+	bg := context.Background()
+	var res Result
+	if returnsRows(stmt) {
+		rows, err := conn.QueryContext(bg, stmt)
+		if err == nil {
+			res.HasRows = true
+			res.Columns, res.Rows, res.Truncated, err = scanLimited(rows, MaxResultRows)
+			rows.Close()
+		}
+		if err != nil {
+			return res, cancelErr(err, &mu, &killed)
+		}
+	} else {
+		r, err := conn.ExecContext(bg, stmt)
+		if err != nil {
+			return res, cancelErr(err, &mu, &killed)
+		}
+		res.Affected, _ = r.RowsAffected()
+		res.LastInsertID, _ = r.LastInsertId()
+	}
+	finish()
+	// Some statements (e.g. SLEEP) return normally when killed.
+	mu.Lock()
+	defer mu.Unlock()
+	if killed {
+		return res, ErrCancelled
+	}
+	return res, nil
+}
+
+func cancelErr(err error, mu *sync.Mutex, killed *bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	var me *mysql.MySQLError
+	if *killed || (errors.As(err, &me) && me.Number == 1317) {
+		return ErrCancelled
+	}
+	return err
+}
+
+// RunAll runs every statement in src in order, stopping at the first error.
+// It returns the last result plus how many statements ran.
+func (s *Session) RunAll(ctx context.Context, src string) (Result, int, error) {
+	var last Result
+	n := 0
+	for _, st := range SplitStatements(src) {
+		r, err := s.Run(ctx, st.Text)
+		if err != nil {
+			return r, n, fmt.Errorf("statement %d: %w", n+1, err)
+		}
+		last = r
+		n++
+	}
+	return last, n, nil
+}
+
+// ---- command log ----
+
+type LogEntry struct {
+	At   time.Time
+	SQL  string
+	Took time.Duration
+	Err  string
+}
+
+type cmdLog struct {
+	mu      sync.Mutex
+	entries []LogEntry
+}
+
+const maxLog = 500
+
+func (l *cmdLog) add(sql string, took time.Duration, err error) {
+	if l == nil {
+		return
+	}
+	e := LogEntry{At: time.Now(), SQL: strings.TrimSpace(sql), Took: took}
+	if err != nil {
+		e.Err = err.Error()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, e)
+	if len(l.entries) > maxLog {
+		l.entries = l.entries[len(l.entries)-maxLog:]
+	}
+}
+
+// Log returns a copy of the command log, oldest first.
+func (s *Session) Log() []LogEntry {
+	s.log.mu.Lock()
+	defer s.log.mu.Unlock()
+	return append([]LogEntry(nil), s.log.entries...)
+}
