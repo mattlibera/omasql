@@ -65,6 +65,8 @@ type Options struct {
 	Palette           theme.Palette
 	ThemeUpdates      <-chan theme.Palette
 	InitialConnection string
+	// Extra connections that aren't in connections.toml (e.g. from `omasql .`).
+	Extra []config.Connection
 }
 
 type Model struct {
@@ -79,6 +81,7 @@ type Model struct {
 	screenMode int // 0 normal, 1 half, 2 full
 
 	conns      []config.Connection
+	extra      []config.Connection
 	discovered []config.Connection
 	connList   listPanel
 	active     *config.Connection
@@ -143,7 +146,7 @@ func New(o Options) Model {
 	in.SetStyles(ins)
 	m := Model{
 		be: o.Backend, km: o.Keymap, st: theme.NewStyles(o.Palette), themes: o.ThemeUpdates,
-		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection,
+		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection, extra: o.Extra,
 		schema: &schemaInfo{columns: map[string][]string{}},
 	}
 	m.q = queryState{ed: newEditor("")}
@@ -162,7 +165,7 @@ type connSavedMsg struct {
 }
 
 func (m Model) discover() tea.Cmd {
-	saved := m.conns
+	saved := append(append([]config.Connection(nil), m.conns...), m.extra...)
 	return func() tea.Msg {
 		ctx, cancel := ctxT()
 		defer cancel()
@@ -173,7 +176,8 @@ func (m Model) discover() tea.Cmd {
 
 // allConns is the [1] list: saved connections, then discovered ones.
 func (m Model) allConns() []config.Connection {
-	return append(append([]config.Connection(nil), m.conns...), m.discovered...)
+	out := append(append([]config.Connection(nil), m.conns...), m.extra...)
+	return append(out, m.discovered...)
 }
 
 type connsLoadedMsg struct {
@@ -382,7 +386,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.initialConn != "" {
 			id := m.initialConn
 			m.initialConn = ""
-			c, ok := config.Find(m.conns, id)
+			c, ok := config.Find(m.allConns(), id)
 			if !ok {
 				return m.showError(fmt.Errorf("unknown connection %q", id)), nil
 			}
@@ -401,8 +405,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.showError(msg.err), nil
 		}
 		m.flash = m.st.Ok.Render("saved " + msg.id + " to connections.toml")
-		if m.active != nil && m.active.Ephemeral && m.active.ID == msg.id {
-			m.active.Ephemeral = false
+		var keep []config.Connection
+		for _, c := range m.extra {
+			if c.ID != msg.id {
+				keep = append(keep, c)
+			}
+		}
+		m.extra = keep
+		if m.active != nil && m.active.ID == msg.id {
+			saved := SavableConnection(*m.active)
+			saved.Ephemeral = false
+			m.active = &saved
 		}
 		return m, m.loadConns()
 
@@ -624,6 +637,11 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	m.q.ed.schema = m.schema
 	m.mainTab = mainData
 	m.rebuildConnList()
+	for i, ac := range m.allConns() {
+		if ac.ID == c.ID {
+			m.connList.selectIndex(i)
+		}
+	}
 	m.focus, m.lastSide = panelTables, panelTables
 	return m, tea.Batch(loadTables(m.sess, c.Database), m.loadLists())
 }

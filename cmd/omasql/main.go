@@ -20,7 +20,9 @@ import (
 
 	"omasql/internal/config"
 	"omasql/internal/db"
+	"omasql/internal/docker"
 	"omasql/internal/keymap"
+	"omasql/internal/project"
 	"omasql/internal/secrets"
 	"omasql/internal/theme"
 	"omasql/internal/ui"
@@ -36,7 +38,7 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "omasql [connection-id]",
+		Use:           "omasql [connection-id | project-dir]",
 		Short:         "A lazygit-style MySQL/MariaDB client for the terminal",
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
@@ -44,17 +46,48 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors: false,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			initial := ""
+			var extra []config.Connection
 			if len(args) == 1 {
 				initial = args[0]
+				if isDir(args[0]) {
+					c, err := projectConnection(cmd.Context(), args[0])
+					if err != nil {
+						return err
+					}
+					extra, initial = []config.Connection{c}, c.ID
+				}
 			}
-			return runTUI(initial)
+			return runTUI(initial, extra)
 		},
 	}
 	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd())
 	return root
 }
 
-func runTUI(initial string) error {
+// isDir reports whether arg names a directory ("." or a path), which means
+// project mode rather than a saved connection id.
+func isDir(arg string) bool {
+	if arg != "." && !strings.ContainsRune(arg, '/') {
+		return false
+	}
+	fi, err := os.Stat(arg)
+	return err == nil && fi.IsDir()
+}
+
+func projectConnection(ctx context.Context, dir string) (config.Connection, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	be := ui.NewRealBackend()
+	var cts []docker.Container
+	if d, ok := be.(interface {
+		DockerContainers(context.Context) []docker.Container
+	}); ok {
+		cts = d.DockerContainers(ctx)
+	}
+	return project.Detect(dir, cts)
+}
+
+func runTUI(initial string, extra []config.Connection) error {
 	km, err := keymap.LoadFile(filepath.Join(config.Dir(), "config.toml"))
 	if err != nil {
 		return err
@@ -65,7 +98,7 @@ func runTUI(initial string) error {
 	updates, _ := theme.Watch(ctx)
 	m := ui.New(ui.Options{
 		Backend: ui.NewRealBackend(), Keymap: km, Palette: pal,
-		ThemeUpdates: updates, InitialConnection: initial,
+		ThemeUpdates: updates, InitialConnection: initial, Extra: extra,
 	})
 	_, err = tea.NewProgram(m).Run()
 	return err
@@ -77,13 +110,9 @@ func newTestCmd() *cobra.Command {
 		Short: "Check that a saved connection works",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			conns, err := config.LoadConnections(config.ConnectionsPath())
+			c, err := findConnection(cmd.Context(), args[0])
 			if err != nil {
 				return err
-			}
-			c, ok := config.Find(conns, args[0])
-			if !ok {
-				return fmt.Errorf("unknown connection %q", args[0])
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
@@ -169,14 +198,26 @@ func newLsCmd() *cobra.Command {
 	return c
 }
 
-func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, error) {
+// findConnection resolves a saved connection id or a project directory.
+func findConnection(ctx context.Context, id string) (config.Connection, error) {
+	if isDir(id) {
+		return projectConnection(ctx, id)
+	}
 	conns, err := config.LoadConnections(config.ConnectionsPath())
 	if err != nil {
-		return nil, config.Connection{}, err
+		return config.Connection{}, err
 	}
 	c, ok := config.Find(conns, id)
 	if !ok {
-		return nil, c, fmt.Errorf("unknown connection %q", id)
+		return c, fmt.Errorf("unknown connection %q", id)
+	}
+	return c, nil
+}
+
+func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, error) {
+	c, err := findConnection(ctx, id)
+	if err != nil {
+		return nil, c, err
 	}
 	be := ui.NewRealBackend()
 	pw, err := be.Password(ctx, c)

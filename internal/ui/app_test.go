@@ -190,6 +190,8 @@ func (b *fakeBackend) Discover(_ context.Context, saved []config.Connection) ([]
 	return discovered(b.containers, saved), nil
 }
 func (b *fakeBackend) SaveConnection(c config.Connection) error {
+	c = SavableConnection(c)
+	c.Ephemeral = false
 	b.savedConns = append(b.savedConns, c)
 	b.conns = append(b.conns, c)
 	return nil
@@ -924,5 +926,26 @@ func TestDockerDiscovery(t *testing.T) {
 	d2.keys("space")
 	if d2.m.modal == modalPassword || be2.sess == nil {
 		t.Fatal("discovered connection should connect without prompting")
+	}
+}
+
+func TestProjectConnection(t *testing.T) {
+	be := &fakeBackend{}
+	proj := config.Connection{ID: "project:shop", Name: "shop (.env)", Group: "Project", Transport: config.TCP,
+		Host: "127.0.0.1", Port: 3306, User: "sail", Password: "inline", Secret: "pw", SavePassword: "keyring", Ephemeral: true, Env: "local"}
+	m := New(Options{Backend: be, Keymap: keymap.Defaults(), Palette: theme.ANSI(), Extra: []config.Connection{proj}, InitialConnection: "project:shop"})
+	d := &driver{t: t, m: m}
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	d.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.run(m.loadConns())
+	if d.m.active == nil || d.m.active.ID != "project:shop" || be.sess == nil {
+		t.Fatal("omasql . should connect to the project connection straight away")
+	}
+	d.keys("1", "s")
+	if len(be.savedConns) != 1 || be.savedConns[0].ID != "shop" || be.savedConns[0].Name != "shop" {
+		t.Fatalf("saved %+v", be.savedConns)
+	}
+	if len(d.m.extra) != 0 || d.m.active.ID != "shop" {
+		t.Fatalf("after save: extra=%d active=%s", len(d.m.extra), d.m.active.ID)
 	}
 }

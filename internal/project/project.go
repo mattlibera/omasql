@@ -1,0 +1,163 @@
+// Package project turns a project's .env (Laravel conventions) into an
+// ephemeral connection, resolving Sail/compose service hosts to containers.
+package project
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"omasql/internal/config"
+	"omasql/internal/docker"
+)
+
+var ErrNoEnv = errors.New("no .env file")
+
+// ParseEnv reads KEY=VALUE lines: comments, `export`, and single/double
+// quotes are handled; ${VAR} references to earlier keys are expanded.
+func ParseEnv(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	env := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch {
+		case len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'':
+			v = v[1 : len(v)-1]
+		case len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"':
+			v = strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\n`, "\n").Replace(v[1 : len(v)-1])
+			v = os.Expand(v, func(name string) string { return env[name] })
+		default:
+			if i := strings.Index(v, " #"); i >= 0 {
+				v = strings.TrimSpace(v[:i])
+			}
+			v = os.Expand(v, func(name string) string { return env[name] })
+		}
+		env[k] = v
+	}
+	return env, sc.Err()
+}
+
+func isLocal(h string) bool {
+	return h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// Detect builds a connection for the project in dir. containers should be
+// the running containers (may be nil when Docker is unavailable).
+func Detect(dir string, containers []docker.Container) (config.Connection, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return config.Connection{}, err
+	}
+	env, err := ParseEnv(filepath.Join(abs, ".env"))
+	if errors.Is(err, os.ErrNotExist) {
+		return config.Connection{}, fmt.Errorf("%w in %s", ErrNoEnv, abs)
+	}
+	if err != nil {
+		return config.Connection{}, err
+	}
+	name := filepath.Base(abs)
+	c := config.Connection{
+		ID: "project:" + name, Name: name + " (.env)", Group: "Project", Env: "local",
+		Transport: config.TCP, SSL: "preferred", Ephemeral: true,
+		Host: env["DB_HOST"], Database: env["DB_DATABASE"], User: env["DB_USERNAME"],
+		Password: "inline", Secret: env["DB_PASSWORD"], SavePassword: "keyring",
+	}
+	c.Port, _ = strconv.Atoi(env["DB_PORT"])
+
+	if raw := firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return c, fmt.Errorf("DB_URL: %w", err)
+		}
+		if s := u.Scheme; s != "mysql" && s != "mariadb" {
+			return c, fmt.Errorf("DB_URL uses %q; omasql only supports MySQL/MariaDB", s)
+		}
+		c.Host = u.Hostname()
+		if p, _ := strconv.Atoi(u.Port()); p != 0 {
+			c.Port = p
+		}
+		if u.User != nil {
+			c.User = u.User.Username()
+			if pw, ok := u.User.Password(); ok {
+				c.Secret = pw
+			}
+		}
+		if db := strings.TrimPrefix(u.Path, "/"); db != "" {
+			c.Database = db
+		}
+	} else if conn := env["DB_CONNECTION"]; conn != "" && conn != "mysql" && conn != "mariadb" {
+		return c, fmt.Errorf("DB_CONNECTION is %q; omasql only supports MySQL/MariaDB", conn)
+	}
+	if c.Port == 0 {
+		c.Port = 3306
+	}
+	if c.User == "" {
+		c.User = "root"
+	}
+
+	switch {
+	case env["DB_SOCKET"] != "":
+		c.Transport, c.Socket, c.Host = config.Socket, env["DB_SOCKET"], ""
+	case isLocal(c.Host):
+		if c.Host == "" {
+			c.Host = "127.0.0.1"
+		}
+	default:
+		// A non-local host in a compose project is usually a service name.
+		if ct, ok := findService(abs, c.Host, containers); ok {
+			c.Transport = config.Docker
+			c.Docker = &config.DockerOpts{ComposeProject: ct.Labels["com.docker.compose.project"], Service: c.Host}
+		}
+	}
+	return c, nil
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// findService finds the compose container for service, preferring one whose
+// compose working dir is this project, then one whose project is named
+// after the directory.
+func findService(dir, service string, containers []docker.Container) (docker.Container, bool) {
+	var byName *docker.Container
+	for i, ct := range containers {
+		if ct.Labels["com.docker.compose.service"] != service {
+			continue
+		}
+		if wd := ct.Labels["com.docker.compose.project.working_dir"]; wd != "" && filepath.Clean(wd) == dir {
+			return ct, true
+		}
+		if strings.EqualFold(ct.Labels["com.docker.compose.project"], filepath.Base(dir)) {
+			byName = &containers[i]
+		}
+	}
+	if byName != nil {
+		return *byName, true
+	}
+	return docker.Container{}, false
+}

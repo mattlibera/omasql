@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
@@ -179,5 +180,41 @@ func discovered(found []docker.Container, saved []config.Connection) []config.Co
 }
 
 func (b *realBackend) SaveConnection(c config.Connection) error {
-	return config.AppendConnection(config.ConnectionsPath(), c, c.SavePassword)
+	c = SavableConnection(c)
+	if err := config.AppendConnection(config.ConnectionsPath(), c, c.SavePassword); err != nil {
+		return err
+	}
+	if c.SavePassword == "keyring" && c.Secret != "" {
+		return b.store.Set(c.ID, c.Secret)
+	}
+	return nil
+}
+
+// SavableConnection tidies an ephemeral connection's id and name for saving.
+func SavableConnection(c config.Connection) config.Connection {
+	if id, ok := strings.CutPrefix(c.ID, "project:"); ok {
+		c.ID = unsafeID.ReplaceAllString(id, "-")
+		c.Name = strings.TrimSuffix(c.Name, " (.env)")
+		c.Group = ""
+	}
+	return c
+}
+
+// DockerContainers lists running containers (for project detection); nil
+// when Docker isn't available.
+func (b *realBackend) DockerContainers(ctx context.Context) []docker.Container {
+	if b.docker == nil {
+		return nil
+	}
+	list, err := b.docker.List(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []docker.Container
+	for _, ct := range list {
+		if ct.State == "running" {
+			out = append(out, ct)
+		}
+	}
+	return out
 }
