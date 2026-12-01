@@ -21,9 +21,11 @@ import (
 // ---- fakes ----
 
 type fakeSession struct {
-	rows    int
-	ran     []string
-	applied []db.Statement
+	rows      int
+	ran       []string
+	applied   []db.Statement
+	procCalls int
+	killed    []string
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -34,6 +36,20 @@ func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.
 		ForeignKeys: []db.ForeignKey{{Name: "fk_x", Columns: []string{"name"}, RefTable: "other", RefColumns: []string{"n"}, OnUpdate: "RESTRICT", OnDelete: "CASCADE"}},
 		CreateSQL:   "CREATE TABLE `" + table + "` (\n  `id` int NOT NULL\n)",
 	}, nil
+}
+
+func (f *fakeSession) Processes(context.Context) (db.Result, error) {
+	f.procCalls++
+	return db.Result{HasRows: true, Columns: []string{"ID", "USER", "HOST", "DB", "COMMAND", "TIME", "STATE", "INFO"},
+		Rows: [][]db.Value{
+			{{Raw: []byte("7")}, {Raw: []byte("app")}, {Raw: []byte("h")}, {Raw: []byte("app")}, {Raw: []byte("Query")}, {Raw: []byte("42")}, {Raw: []byte("User sleep")}, {Raw: []byte("select sleep(100)")}},
+			{{Raw: []byte("9")}, {Raw: []byte("root")}, {Raw: []byte("h")}, {Null: true}, {Raw: []byte("Sleep")}, {Raw: []byte("3")}, {Raw: []byte("")}, {Null: true}},
+		}}, nil
+}
+
+func (f *fakeSession) Kill(_ context.Context, id int64, conn bool) error {
+	f.killed = append(f.killed, fmt.Sprintf("%d:%v", id, conn))
+	return nil
 }
 
 func (f *fakeSession) ApplyChanges(_ context.Context, stmts []db.Statement) error {
@@ -177,6 +193,8 @@ type driver struct {
 	t *testing.T
 	m Model
 }
+
+func init() { processTick = func(int) tea.Cmd { return nil } }
 
 func newDriver(t *testing.T, be *fakeBackend) *driver {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -818,8 +836,39 @@ func TestStructureTab(t *testing.T) {
 	if d.m.mainTab != mainStructure || !strings.Contains(d.view(), "CREATE TABLE `orders`") {
 		t.Fatalf("structure did not follow the table:\n%s", d.view())
 	}
-	d.keys("]", "]")
+	d.keys("]", "]", "]")
 	if d.m.mainTab != mainData {
 		t.Fatalf("tabs should cycle back to Data, got %d", d.m.mainTab)
+	}
+}
+
+func TestProcessesTab(t *testing.T) {
+	d, be := openUsersLocal(t)
+	d.keys("[") // Data → Processes (wraps backwards)
+	if d.m.mainTab != mainProcesses {
+		t.Fatalf("[ from Data should wrap to Processes, got %d", d.m.mainTab)
+	}
+	if len(d.m.pl.g.rows) != 2 || !strings.Contains(d.view(), "2 threads") {
+		t.Fatalf("process list:\n%s", d.view())
+	}
+	calls := be.sess.procCalls
+	d.send(processTickMsg{seq: d.m.pl.seq})
+	if be.sess.procCalls != calls+1 {
+		t.Fatal("tick should refresh the list")
+	}
+	d.keys("d")
+	if d.m.modal != modalMenu || !strings.Contains(d.view(), "KILL QUERY 7") {
+		t.Fatalf("kill menu:\n%s", d.view())
+	}
+	d.keys("q")
+	if len(be.sess.killed) != 1 || be.sess.killed[0] != "7:false" {
+		t.Fatalf("killed %v", be.sess.killed)
+	}
+	// leaving the tab stops the refresh loop
+	d.keys("]")
+	calls = be.sess.procCalls
+	d.send(processTickMsg{seq: d.m.pl.seq})
+	if be.sess.procCalls != calls {
+		t.Fatal("refresh should stop when the tab is hidden")
 	}
 }

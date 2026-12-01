@@ -357,7 +357,7 @@ func (m Model) copyItems() []menuItem {
 	items := []menuItem{
 		copyText("c", "cell value", func() string { return FullText(gg.cell(gg.cur, gg.col)) }),
 		copyText("n", "column name", func() string { return gg.cols[gg.col].Name }),
-		copyText("j", what+" as JSON", func() string { return rowsJSON(&gg, rows) }),
+		copyText("J", what+" as JSON", func() string { return rowsJSON(&gg, rows) }),
 		copyText("v", what+" as CSV", func() string { return rowsCSV(&gg, rows) }),
 		copyText("m", what+" as Markdown", func() string { return rowsMarkdown(&gg, rows) }),
 	}

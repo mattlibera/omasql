@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -275,6 +276,40 @@ func TestStructure(t *testing.T) {
 		v, err := sess.Structure(ctx, "fixture", "active_users")
 		if err != nil || !v.IsView || !strings.Contains(v.CreateSQL, "VIEW") {
 			t.Errorf("%s view: %v %+v", s.name, err, v)
+		}
+	}
+}
+
+func TestProcessesAndKill(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		other := open(t, s, "local")
+		done := make(chan error, 1)
+		go func() { _, err := other.Run(ctx, "select sleep(5) as napping"); done <- err }()
+		var id int64
+		for i := 0; i < 50 && id == 0; i++ {
+			time.Sleep(50 * time.Millisecond)
+			r, err := sess.Processes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range r.Rows {
+				if strings.Contains(string(row[7].Raw), "napping") {
+					fmt.Sscan(string(row[0].Raw), &id)
+				}
+			}
+		}
+		if id == 0 {
+			t.Fatalf("%s: sleeping query not listed", s.name)
+		}
+		start := time.Now()
+		if err := sess.Kill(ctx, id, false); err != nil {
+			t.Fatalf("%s kill: %v", s.name, err)
+		}
+		<-done
+		if time.Since(start) > 3*time.Second {
+			t.Errorf("%s: kill did not stop the query", s.name)
 		}
 	}
 }

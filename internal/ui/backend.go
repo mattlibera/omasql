@@ -28,6 +28,8 @@ type Session interface {
 	Log() []db.LogEntry
 	ApplyChanges(ctx context.Context, stmts []db.Statement) error
 	Structure(ctx context.Context, database, table string) (*db.Structure, error)
+	Processes(ctx context.Context) (db.Result, error)
+	Kill(ctx context.Context, id int64, connection bool) error
 	Close() error
 }
 

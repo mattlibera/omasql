@@ -93,6 +93,7 @@ type Model struct {
 
 	mainTab    int // mainData | mainStructure | mainQuery
 	sv         structureState
+	pl         processState
 	q          queryState
 	q3Tab      int // q3Saved | q3History
 	savedList  listPanel
@@ -328,6 +329,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if nm.needStructure() {
 		cmd = tea.Batch(cmd, nm.loadStructure())
 	}
+	if nm.needProcesses() {
+		cmd = tea.Batch(cmd, nm.loadProcesses())
+	}
 	if nm.grid.cols != nil && nm.w > 0 {
 		w, h := nm.mainInner()
 		nm.grid.scrollTo(w, max(1, h-2))
@@ -418,7 +422,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.previewSeq {
 			return m, nil
 		}
-		return m, m.openSelectedTable()
+		cmd := m.openSelectedTable()
+		return m, cmd
 
 	case colsMsg:
 		if msg.seq != m.grid.seq {
@@ -457,6 +462,29 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case structureMsg:
 		m.onStructure(msg)
+		return m, nil
+
+	case processesMsg:
+		cmd := m.onProcesses(msg)
+		return m, cmd
+
+	case processTickMsg:
+		cmd := m.onProcessTick(msg)
+		return m, cmd
+
+	case killDoneMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		what := "query"
+		if msg.conn {
+			what = "connection"
+		}
+		m.flash = m.st.Ok.Render(fmt.Sprintf("killed %s %d", what, msg.id))
+		if !m.pl.loading {
+			cmd := m.loadProcesses()
+			return m, cmd
+		}
 		return m, nil
 
 	case cellEditDoneMsg:
@@ -552,6 +580,8 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.q = queryState{ed: newEditor(""), runSeq: m.q.runSeq + 1}
 	m.schema.tables, m.schema.columns = nil, map[string][]string{}
+	m.pl = processState{seq: m.pl.seq + 1}
+	m.sv = structureState{seq: m.sv.seq + 1}
 	m.q.ed.schema = m.schema
 	m.mainTab = mainData
 	m.rebuildConnList()
@@ -656,6 +686,9 @@ func (m *Model) activeGrid() *grid {
 	if m.mainTab == mainQuery {
 		return &m.q.res
 	}
+	if m.mainTab == mainProcesses {
+		return &m.pl.g
+	}
 	return &m.grid
 }
 
@@ -701,7 +734,8 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		l.cursor = 0
 		if m.focus == panelTables {
-			return m, m.schedulePreview()
+			cmd := m.schedulePreview()
+			return m, cmd
 		}
 		return m, nil
 	}
@@ -725,6 +759,14 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.universalAction(a)
+	}
+	if m.focus == panelMain && m.mainTab == mainProcesses {
+		if mm, cmd, ok := m.processAction(a); ok {
+			return mm, cmd
+		}
+		if a == "copy" {
+			return m.openMenu("Copy", m.copyItems()), nil
+		}
 	}
 	if m.focus == panelMain {
 		g := m.activeGrid()
@@ -865,7 +907,8 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 				d = -1
 			}
 			if l.move(d) && m.focus == panelTables {
-				return m, m.schedulePreview()
+				cmd := m.schedulePreview()
+				return m, cmd
 			}
 		}
 	case "connect", "enter", "open_query":
@@ -997,7 +1040,7 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			l.move(1)
 		case "k", "up":
 			l.move(-1)
-		case "esc", "q":
+		case "esc":
 			m.modal = modalNone
 		case "enter":
 			m.modal = modalNone
@@ -1334,6 +1377,8 @@ func (m Model) footerLine() string {
 			hints = []hint{{"record", "record"}, {"switch_pane", "editor"}, {"back", "back"}}
 		case m.mainTab == mainStructure:
 			hints = []hint{{"down", "scroll"}, {"screen_down", "page"}, {"copy", "copy CREATE"}, {"back", "back"}}
+		case m.mainTab == mainProcesses:
+			hints = []hint{{"delete_row", "kill"}, {"record", "full query"}, {"refresh", "refresh"}, {"back", "back"}}
 		default:
 			hints = []hint{{"edit_cell", "edit"}, {"new_row", "new row"}, {"delete_row", "delete"}, {"copy", "copy"}, {"menu", "menu"}}
 			if n := m.grid.pending(); n > 0 {
@@ -1447,6 +1492,10 @@ func (m Model) panelViewH(p, w, h int) string {
 		return box(m.st, title, lines, w, h, focused)
 	case panelMain:
 		title := "[0] " + m.tabTitle(mainTabNames, m.mainTab, focused)
+		if m.mainTab == mainProcesses {
+			title += m.processTitleSuffix()
+			return box(m.st, title, m.pl.g.lines(m.st, inner, ih, focused), w, h, focused)
+		}
 		if m.mainTab == mainStructure {
 			if m.grid.table != "" {
 				title += " ─ " + m.grid.db + "." + m.grid.table
