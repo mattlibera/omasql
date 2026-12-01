@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=omasql
+GenericName=MySQL Client
+Comment=lazygit-style MySQL/MariaDB client
+Exec=omarchy-launch-or-focus-tui omasql
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;Database;
+Keywords=mysql;mariadb;database;sql;
+StartupWMClass=org.omarchy.omasql

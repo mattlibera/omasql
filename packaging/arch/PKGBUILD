@@ -1,0 +1,39 @@
+# Builds omasql from this checkout:  cd packaging/arch && makepkg -si
+pkgname=omasql
+pkgver=0.r6.1fde08a
+pkgrel=1
+pkgdesc="lazygit-style MySQL/MariaDB TUI client for Omarchy"
+arch=('x86_64' 'aarch64')
+license=('unknown')  # TODO: choose a license
+depends=('glibc')
+optdepends=(
+  'omarchy: launcher entry, live theming'
+  'wl-clipboard: copy to the Wayland clipboard'
+  'docker: connect to databases in containers'
+  'gnome-keyring: store passwords in the keyring'
+)
+makedepends=('go' 'git')
+options=('!debug')
+
+_root="$startdir/../.."
+
+pkgver() {
+  cd "$_root"
+  printf "0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cd "$_root"
+  export CGO_ENABLED=0 GOFLAGS="-trimpath -mod=readonly -modcacherw"
+  go build -ldflags "-s -w -X main.version=$pkgver" -o "$srcdir/omasql" ./cmd/omasql
+}
+
+check() {
+  cd "$_root"
+  go test ./...
+}
+
+package() {
+  install -Dm755 "$srcdir/omasql" "$pkgdir/usr/bin/omasql"
+  install -Dm644 "$_root/packaging/omasql.desktop" "$pkgdir/usr/share/applications/omasql.desktop"
+}

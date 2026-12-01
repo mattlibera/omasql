@@ -222,7 +222,7 @@ omasql should feel like a sibling of lazygit and lazydocker. If you know lazygit
 
 - **Packaging:** a `PKGBUILD` (AUR `omasql-bin`), so it can be installed with `yay`.
 - **Launcher:** the package ships a desktop entry that uses `omarchy-launch-or-focus-tui omasql`, so the Super+Space launcher and a keybinding focus an existing window instead of opening another. Suggested binding: `SUPER+SHIFT+D`. It's documented, not installed automatically.
-- **Window class:** set to `omasql`, so Hyprland rules (float/size) can target it.
+- **Window class:** `org.omarchy.omasql` (set by `omarchy-launch-tui`), so Hyprland rules (float/size) can target it.
 - **Notifications:** long-running queries (>10s) send a `notify-send` when they finish if the window isn't focused.
 
 ## 7. Safety

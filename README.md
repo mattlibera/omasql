@@ -1,0 +1,67 @@
+# omasql
+
+A lazygit-style MySQL/MariaDB client for the terminal, built for [Omarchy](https://omarchy.org): numbered panels, vim keys, and colours that follow the Omarchy theme live.
+
+## Install
+
+```sh
+make install     # ~/.local/bin/omasql + launcher entry (no root)
+make package     # or build and install an Arch package with makepkg
+```
+
+The launcher entry opens omasql with `omarchy-launch-or-focus-tui`, so it reuses an open window. Its window class is `org.omarchy.omasql` if you want a Hyprland rule for it, or a keybinding like:
+
+```lua
+-- ~/.config/hypr/bindings.lua
+o.bind("SUPER + SHIFT + D", "Database", { tui = "omasql", focus = true })
+```
+
+## Connections
+
+Saved in `~/.config/omasql/connections.toml` (press `e` in panel `[1]` to create and edit it). Passwords are never stored there: use `password = "keyring"`, `"prompt"`, `"none"` or `"cmd:<command>"`.
+
+```toml
+[[connection]]
+id        = "shop"
+name      = "shop (Sail)"
+transport = "docker"          # tcp | socket | docker | ssh
+user      = "sail"
+database  = "laravel"
+password  = "keyring"
+[connection.docker]
+compose_project = "shop"
+service         = "mysql"
+```
+
+`env = "production"` makes a connection read-only (enforced by the server) unless you set `readonly = false`.
+
+## Keys
+
+The basics. `?` shows everything for the panel you're in, and every key can be rebound under `[keybinding.<context>]` in `~/.config/omasql/config.toml`.
+
+| | |
+|---|---|
+| `1` `2` `3` / `h` `l` | sidebar panels |
+| `enter` / `0`, `esc` | into the main view, back out |
+| `[` `]` | Data · Structure · Query · Processes tabs |
+| `:` / `@` | run a SQL one-liner / command log |
+| `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
+| `n` | new query (vim editor; `enter` runs the statement under the cursor) |
+
+## CLI
+
+```sh
+omasql [connection]              # TUI
+omasql ls [--json]               # saved connections
+omasql test <connection>         # check a connection
+omasql exec <connection> "sql"   # -f table|csv|tsv|json; --yes for destructive SQL
+```
+
+## Development
+
+```sh
+make test               # unit tests
+make test-integration   # starts MySQL 8.4 and MariaDB 10.11 containers and runs integration tests
+```
+
+See `SPEC.md` for the design.
