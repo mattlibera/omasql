@@ -91,7 +91,8 @@ type Model struct {
 
 	grid grid
 
-	mainTab    int // mainData | mainQuery
+	mainTab    int // mainData | mainStructure | mainQuery
+	sv         structureState
 	q          queryState
 	q3Tab      int // q3Saved | q3History
 	savedList  listPanel
@@ -324,6 +325,9 @@ func (m Model) sideWidth() int {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	nm := next.(Model)
+	if nm.needStructure() {
+		cmd = tea.Batch(cmd, nm.loadStructure())
+	}
 	if nm.grid.cols != nil && nm.w > 0 {
 		w, h := nm.mainInner()
 		nm.grid.scrollTo(w, max(1, h-2))
@@ -450,6 +454,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case commitDoneMsg:
 		return m.onCommitDone(msg)
+
+	case structureMsg:
+		m.onStructure(msg)
+		return m, nil
 
 	case cellEditDoneMsg:
 		return m.onCellEditDone(msg), nil
@@ -708,6 +716,16 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	a := string(action)
 
+	if m.focus == panelMain && m.mainTab == mainStructure {
+		if mm, cmd, ok := m.structureAction(a); ok {
+			return mm, cmd
+		}
+		if a == "refresh" {
+			m.sv.db, m.sv.table = "", ""
+			return m, nil
+		}
+		return m.universalAction(a)
+	}
 	if m.focus == panelMain {
 		g := m.activeGrid()
 		if mm, cmd, ok := m.gridEdit(a); ok {
@@ -804,7 +822,11 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 	case "prev_tab", "next_tab":
 		switch m.focus {
 		case panelMain:
-			m.mainTab = 1 - m.mainTab
+			d := 1
+			if a == "prev_tab" {
+				d = len(mainTabNames) - 1
+			}
+			m.mainTab = (m.mainTab + d) % len(mainTabNames)
 		case panelQuery:
 			m.q3Tab = 1 - m.q3Tab
 		}
@@ -858,7 +880,9 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 			return m, m.resolvePassword(c)
 		case panelTables:
 			cmd := m.openSelectedTable()
-			m.mainTab = mainData
+			if m.mainTab == mainQuery {
+				m.mainTab = mainData
+			}
 			m.setFocus(panelMain)
 			return m, cmd
 		case panelQuery:
@@ -881,7 +905,9 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 		}
 	case "open":
 		cmd := m.openSelectedTable()
-		m.mainTab = mainData
+		if m.mainTab == mainQuery {
+			m.mainTab = mainData
+		}
 		m.setFocus(panelMain)
 		return m, cmd
 	case "new_query":
@@ -1306,6 +1332,8 @@ func (m Model) footerLine() string {
 			}
 		case m.mainTab == mainQuery:
 			hints = []hint{{"record", "record"}, {"switch_pane", "editor"}, {"back", "back"}}
+		case m.mainTab == mainStructure:
+			hints = []hint{{"down", "scroll"}, {"screen_down", "page"}, {"copy", "copy CREATE"}, {"back", "back"}}
 		default:
 			hints = []hint{{"edit_cell", "edit"}, {"new_row", "new row"}, {"delete_row", "delete"}, {"copy", "copy"}, {"menu", "menu"}}
 			if n := m.grid.pending(); n > 0 {
@@ -1313,7 +1341,7 @@ func (m Model) footerLine() string {
 			}
 			hints = append(hints, hint{"back", "back"})
 		}
-		hints = append(hints, hint{"next_tab", "data/query"})
+		hints = append(hints, hint{"next_tab", "tabs"})
 	}
 	if m.focus != panelMain {
 		hints = append(hints, hint{"next_panel", "panel"}, hint{"enter", "enter"})
@@ -1418,7 +1446,13 @@ func (m Model) panelViewH(p, w, h int) string {
 		}
 		return box(m.st, title, lines, w, h, focused)
 	case panelMain:
-		title := "[0] " + m.tabTitle([]string{"Data", "Query"}, m.mainTab, focused)
+		title := "[0] " + m.tabTitle(mainTabNames, m.mainTab, focused)
+		if m.mainTab == mainStructure {
+			if m.grid.table != "" {
+				title += " ─ " + m.grid.db + "." + m.grid.table
+			}
+			return box(m.st, title, m.structureLines(inner, ih), w, h, focused)
+		}
 		if m.mainTab == mainData {
 			g := m.grid
 			if g.table != "" {

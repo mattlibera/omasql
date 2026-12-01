@@ -49,3 +49,13 @@ CREATE VIEW active_users AS SELECT id, email FROM users WHERE id <= 10;
 CREATE TABLE fixture_b.t (id INT PRIMARY KEY);
 INSERT INTO fixture_b.t VALUES (1), (2);
 ANALYZE TABLE users, order_items, audit_log;
+
+CREATE TABLE fixture.orders (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  total DECIMAL(10,2) NOT NULL DEFAULT 0 COMMENT 'gross',
+  status ENUM('new','paid') NOT NULL DEFAULT 'new',
+  UNIQUE KEY orders_status_user (status, user_id),
+  CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES fixture.users (id) ON DELETE CASCADE
+);
+CREATE TRIGGER fixture.orders_bi BEFORE INSERT ON fixture.orders FOR EACH ROW SET NEW.total = NEW.total;

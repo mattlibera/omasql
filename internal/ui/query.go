@@ -18,7 +18,7 @@ import (
 
 const (
 	mainData  = 0
-	mainQuery = 1
+	mainQuery = 2 // mainStructure = 1 lives in structure.go
 
 	q3Saved   = 0
 	q3History = 1

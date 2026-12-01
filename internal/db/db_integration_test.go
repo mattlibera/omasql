@@ -239,3 +239,42 @@ func TestApplyChanges(t *testing.T) {
 		sess.Run(ctx, "DROP TABLE fixture.edit_t")
 	}
 }
+
+func TestStructure(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		st, err := sess.Structure(ctx, "fixture", "orders")
+		if err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if len(st.Columns) != 4 || st.Columns[2].Comment != "gross" || *st.Columns[3].Default != "new" && *st.Columns[3].Default != "'new'" {
+			t.Errorf("%s columns: %+v", s.name, st.Columns)
+		}
+		if len(st.Indexes) < 2 || st.Indexes[0].Name != "PRIMARY" {
+			t.Errorf("%s indexes: %+v", s.name, st.Indexes)
+		}
+		found := false
+		for _, in := range st.Indexes {
+			if in.Name == "orders_status_user" && in.Unique && len(in.Columns) == 2 {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s unique index missing: %+v", s.name, st.Indexes)
+		}
+		if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].OnDelete != "CASCADE" {
+			t.Errorf("%s fks: %+v", s.name, st.ForeignKeys)
+		}
+		if len(st.Triggers) != 1 || st.Triggers[0].Timing != "BEFORE" {
+			t.Errorf("%s triggers: %+v", s.name, st.Triggers)
+		}
+		if !strings.HasPrefix(st.CreateSQL, "CREATE TABLE `orders`") {
+			t.Errorf("%s create: %s", s.name, st.CreateSQL)
+		}
+		v, err := sess.Structure(ctx, "fixture", "active_users")
+		if err != nil || !v.IsView || !strings.Contains(v.CreateSQL, "VIEW") {
+			t.Errorf("%s view: %v %+v", s.name, err, v)
+		}
+	}
+}

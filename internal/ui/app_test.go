@@ -26,6 +26,16 @@ type fakeSession struct {
 	applied []db.Statement
 }
 
+func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
+	d := "0"
+	return &db.Structure{
+		Columns:     []db.ColumnInfo{{Name: "id", Type: "int", Key: "PRI", Extra: "auto_increment"}, {Name: "name", Type: "varchar(255)", Nullable: true, Default: &d}},
+		Indexes:     []db.Index{{Name: "PRIMARY", Unique: true, Type: "BTREE", Columns: []string{"id"}}},
+		ForeignKeys: []db.ForeignKey{{Name: "fk_x", Columns: []string{"name"}, RefTable: "other", RefColumns: []string{"n"}, OnUpdate: "RESTRICT", OnDelete: "CASCADE"}},
+		CreateSQL:   "CREATE TABLE `" + table + "` (\n  `id` int NOT NULL\n)",
+	}, nil
+}
+
 func (f *fakeSession) ApplyChanges(_ context.Context, stmts []db.Statement) error {
 	f.applied = append(f.applied, stmts...)
 	return nil
@@ -788,5 +798,28 @@ func TestSelectionDeleteAndCopyFormats(t *testing.T) {
 	d.keys("x")
 	if d.m.modal != modalMenu || !strings.Contains(d.view(), "Set NULL") {
 		t.Fatalf("menu:\n%s", d.view())
+	}
+}
+
+func TestStructureTab(t *testing.T) {
+	d, _ := openUsersLocal(t)
+	d.keys("]")
+	if d.m.mainTab != mainStructure {
+		t.Fatalf("] should go to Structure, got %d", d.m.mainTab)
+	}
+	v := d.view()
+	for _, want := range []string{"Columns", "auto_increment", "Indexes", "PRIMARY", "Foreign keys", "→ other(n)", "on delete cascade", "CREATE TABLE `users`"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("missing %q:\n%s", want, v)
+		}
+	}
+	// switching tables while on Structure reloads it for the new table
+	d.keys("esc", "j", "space")
+	if d.m.mainTab != mainStructure || !strings.Contains(d.view(), "CREATE TABLE `orders`") {
+		t.Fatalf("structure did not follow the table:\n%s", d.view())
+	}
+	d.keys("]", "]")
+	if d.m.mainTab != mainData {
+		t.Fatalf("tabs should cycle back to Data, got %d", d.m.mainTab)
 	}
 }
