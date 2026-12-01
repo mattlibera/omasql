@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"golang.org/x/crypto/ssh"
 
@@ -41,6 +42,9 @@ type Backend interface {
 	StartContainer(ctx context.Context, id string) error
 	ConnectionsPath() string
 	EnsureConnectionsFile() error
+	// Discover lists running MySQL containers not covered by saved connections.
+	Discover(ctx context.Context, saved []config.Connection) ([]config.Connection, error)
+	SaveConnection(c config.Connection) error
 }
 
 type realBackend struct {
@@ -108,4 +112,72 @@ func (b *realBackend) StartContainer(ctx context.Context, id string) error {
 		return errors.New("docker is not available")
 	}
 	return b.docker.Start(ctx, id)
+}
+
+var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+func (b *realBackend) Discover(ctx context.Context, saved []config.Connection) ([]config.Connection, error) {
+	if b.docker == nil {
+		return nil, nil
+	}
+	found, err := b.docker.Discover(ctx)
+	if err != nil {
+		return nil, nil // no daemon or no permission: just show nothing
+	}
+	return discovered(found, saved), nil
+}
+
+// discovered turns containers into ephemeral connections, skipping any a
+// saved docker connection already resolves to.
+func discovered(found []docker.Container, saved []config.Connection) []config.Connection {
+	covered := map[string]bool{}
+	local := map[string]bool{"127.0.0.1": true, "localhost": true, "::1": true, "": true}
+	for _, c := range saved {
+		switch {
+		case c.Transport == config.Docker && c.Docker != nil:
+			if ct, err := docker.Find(found, *c.Docker); err == nil {
+				covered[ct.ID] = true
+			}
+		case c.Transport == config.TCP && local[c.Host]:
+			// a saved tcp connection to the container's published port
+			for _, ct := range found {
+				for _, p := range ct.Ports {
+					if p.ContainerPort == 3306 && p.HostPort == c.Port {
+						covered[ct.ID] = true
+					}
+				}
+			}
+		}
+	}
+	var out []config.Connection
+	for _, ct := range found {
+		if covered[ct.ID] {
+			continue
+		}
+		cr := ct.Credentials()
+		opts := &config.DockerOpts{Container: ct.Name}
+		id := ct.Name
+		if p, s := ct.Labels["com.docker.compose.project"], ct.Labels["com.docker.compose.service"]; p != "" && s != "" {
+			opts = &config.DockerOpts{ComposeProject: p, Service: s}
+			id = p + "-" + s
+		}
+		c := config.Connection{
+			ID: unsafeID.ReplaceAllString(id, "-"), Name: ct.Name, Group: "Docker", Env: "local",
+			Transport: config.Docker, Port: 3306, SSL: "preferred", User: cr.User, Database: cr.Database,
+			Docker: opts, Ephemeral: true, Password: "prompt", SavePassword: "prompt",
+		}
+		if cr.PasswordKnown {
+			c.Password, c.Secret = "inline", cr.Password
+			c.SavePassword = "none"
+			if cr.PasswordVar != "" {
+				c.SavePassword = "cmd:docker exec " + ct.Name + " printenv " + cr.PasswordVar
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (b *realBackend) SaveConnection(c config.Connection) error {
+	return config.AppendConnection(config.ConnectionsPath(), c, c.SavePassword)
 }

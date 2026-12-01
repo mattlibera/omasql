@@ -89,3 +89,28 @@ func TestDirHonoursXDG(t *testing.T) {
 		t.Fatal(Dir())
 	}
 }
+
+func TestAppendConnection(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("# my notes\n[[connection]]\nid='a'\n"), 0o600)
+	c := Connection{ID: "shop-db", Name: `shop "db"`, Group: "Docker", Transport: Docker, User: "root", Database: "app",
+		Docker: &DockerOpts{ComposeProject: "shop", Service: "db"}}
+	if err := AppendConnection(p, c, "cmd:docker exec shop-db-1 printenv MYSQL_ROOT_PASSWORD"); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := LoadConnections(p)
+	if err != nil || len(cs) != 2 {
+		t.Fatalf("%v %v", cs, err)
+	}
+	got := cs[1]
+	if got.Name != `shop "db"` || got.Docker.Service != "db" || !strings.HasPrefix(got.Password, "cmd:docker exec") {
+		t.Fatalf("%+v", got)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.HasPrefix(string(b), "# my notes") {
+		t.Fatal("existing content must be kept")
+	}
+	if err := AppendConnection(p, c, "prompt"); err == nil {
+		t.Fatal("duplicate id should be refused")
+	}
+}

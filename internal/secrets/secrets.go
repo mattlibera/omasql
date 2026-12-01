@@ -46,6 +46,8 @@ func Resolve(ctx context.Context, c config.Connection, s Store) (string, error) 
 	switch {
 	case c.Password == "none":
 		return "", nil
+	case c.Password == "inline": // discovered/project connections only, never from the file
+		return c.Secret, nil
 	case c.Password == "prompt":
 		return "", ErrNeedsPrompt
 	case c.Password == "keyring":

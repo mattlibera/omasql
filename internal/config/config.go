@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -47,6 +48,11 @@ type Connection struct {
 	SSL       string      `toml:"ssl"`
 	SSH       *SSHOpts    `toml:"ssh"`
 	Docker    *DockerOpts `toml:"docker"`
+
+	// Not stored: set for discovered or project (.env) connections.
+	Ephemeral    bool   `toml:"-"`
+	Secret       string `toml:"-"` // used when Password == "inline"
+	SavePassword string `toml:"-"` // password spec to write if the user saves it
 }
 
 // IsReadOnly returns the explicit readonly value, or true for production.
@@ -168,6 +174,62 @@ func LoadConnections(path string) ([]Connection, error) {
 		return []Connection{}, nil
 	}
 	return f.Connection, nil
+}
+
+// AppendConnection adds c to the connections file as a TOML block, keeping
+// the rest of the file (comments included) untouched.
+func AppendConnection(path string, c Connection, password string) error {
+	existing, err := LoadConnections(path)
+	if err != nil {
+		return err
+	}
+	if _, dup := Find(existing, c.ID); dup {
+		return fmt.Errorf("a connection with id %q already exists", c.ID)
+	}
+	q := func(s string) string { return strconv.Quote(s) }
+	var b strings.Builder
+	b.WriteString("\n[[connection]]\n")
+	fmt.Fprintf(&b, "id        = %s\n", q(c.ID))
+	fmt.Fprintf(&b, "name      = %s\n", q(c.DisplayName()))
+	if c.Group != "" {
+		fmt.Fprintf(&b, "group     = %s\n", q(c.Group))
+	}
+	if c.Env != "" && c.Env != "local" {
+		fmt.Fprintf(&b, "env       = %s\n", q(c.Env))
+	}
+	fmt.Fprintf(&b, "transport = %s\n", q(string(c.Transport)))
+	if c.Transport == TCP || c.Transport == SSH {
+		fmt.Fprintf(&b, "host      = %s\nport      = %d\n", q(c.Host), c.Port)
+	}
+	if c.Socket != "" {
+		fmt.Fprintf(&b, "socket    = %s\n", q(c.Socket))
+	}
+	fmt.Fprintf(&b, "user      = %s\n", q(c.User))
+	if c.Database != "" {
+		fmt.Fprintf(&b, "database  = %s\n", q(c.Database))
+	}
+	fmt.Fprintf(&b, "password  = %s\n", q(password))
+	if d := c.Docker; d != nil {
+		b.WriteString("[connection.docker]\n")
+		if d.Container != "" {
+			fmt.Fprintf(&b, "container = %s\n", q(d.Container))
+		} else {
+			fmt.Fprintf(&b, "compose_project = %s\nservice         = %s\n", q(d.ComposeProject), q(d.Service))
+		}
+	}
+	if c.SSH != nil {
+		fmt.Fprintf(&b, "[connection.ssh]\nhost = %s\n", q(c.SSH.Host))
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(b.String())
+	return err
 }
 
 func Find(conns []Connection, id string) (Connection, bool) {

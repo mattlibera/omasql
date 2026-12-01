@@ -63,6 +63,7 @@ func Defaults() Keymap {
 		Connections: {
 			b("connect", "connect", "space"),
 			b("edit_config", "edit connections.toml", "e"),
+			b("save_connection", "save discovered connection", "s"),
 		},
 		Tables: {
 			b("open", "open table", "space"),

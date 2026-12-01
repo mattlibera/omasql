@@ -148,6 +148,8 @@ func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, e
 func (f *fakeSession) Close() error { return nil }
 
 type fakeBackend struct {
+	containers []docker.Container
+	savedConns []config.Connection
 	sess       *fakeSession
 	conns      []config.Connection
 	pwErr      error
@@ -182,6 +184,14 @@ func (b *fakeBackend) Connect(_ context.Context, c config.Connection, pw string)
 }
 func (b *fakeBackend) StartContainer(_ context.Context, id string) error {
 	b.started = append(b.started, id)
+	return nil
+}
+func (b *fakeBackend) Discover(_ context.Context, saved []config.Connection) ([]config.Connection, error) {
+	return discovered(b.containers, saved), nil
+}
+func (b *fakeBackend) SaveConnection(c config.Connection) error {
+	b.savedConns = append(b.savedConns, c)
+	b.conns = append(b.conns, c)
 	return nil
 }
 func (b *fakeBackend) ConnectionsPath() string      { return "/dev/null" }
@@ -870,5 +880,49 @@ func TestProcessesTab(t *testing.T) {
 	d.send(processTickMsg{seq: d.m.pl.seq})
 	if be.sess.procCalls != calls {
 		t.Fatal("refresh should stop when the tab is hidden")
+	}
+}
+
+func TestDockerDiscovery(t *testing.T) {
+	be := &fakeBackend{conns: conns(), containers: []docker.Container{
+		{ID: "c1", Name: "sockeye-db-1", Image: "mysql:8.0", State: "running",
+			Labels: map[string]string{"com.docker.compose.project": "sockeye", "com.docker.compose.service": "db"},
+			Env:    []string{"MYSQL_ROOT_PASSWORD=s3cret", "MYSQL_DATABASE=homestead"}},
+	}}
+	d := newDriver(t, be)
+	d.run(d.m.discover())
+	all := d.m.allConns()
+	if len(all) != 3 || !all[2].Ephemeral || all[2].ID != "sockeye-db" || all[2].Secret != "s3cret" {
+		t.Fatalf("discovered: %+v", all)
+	}
+	if !strings.Contains(d.view(), "sockeye-db-1") || !strings.Contains(d.view(), "unsaved docker") {
+		t.Fatalf("not listed:\n%s", d.view())
+	}
+	d.keys("j", "j")
+	if !strings.Contains(d.view(), "s save") {
+		t.Fatal("save hint missing for a discovered connection")
+	}
+	d.keys("s")
+	if len(be.savedConns) != 1 || be.savedConns[0].SavePassword != "cmd:docker exec sockeye-db-1 printenv MYSQL_ROOT_PASSWORD" {
+		t.Fatalf("saved: %+v", be.savedConns)
+	}
+	// a saved tcp connection to the published port also covers a container
+	pub := []docker.Container{{ID: "m", Name: "maria", Image: "mariadb:11", State: "running",
+		Ports: []docker.PortBinding{{ContainerPort: 3306, HostIP: "0.0.0.0", HostPort: 33307}}}}
+	if got := discovered(pub, []config.Connection{{ID: "x", Transport: config.TCP, Host: "127.0.0.1", Port: 33307}}); len(got) != 0 {
+		t.Fatalf("published-port tcp connection should cover the container: %+v", got)
+	}
+	// once saved, it is no longer offered as discovered
+	d.run(d.m.discover())
+	if n := len(d.m.discovered); n != 0 {
+		t.Fatalf("still discovered after save: %d", n)
+	}
+	// connecting to a discovered entry uses the inline password, no prompt
+	be2 := &fakeBackend{containers: be.containers}
+	d2 := newDriver(t, be2)
+	d2.run(d2.m.discover())
+	d2.keys("space")
+	if d2.m.modal == modalPassword || be2.sess == nil {
+		t.Fatal("discovered connection should connect without prompting")
 	}
 }

@@ -79,6 +79,7 @@ type Model struct {
 	screenMode int // 0 normal, 1 half, 2 full
 
 	conns      []config.Connection
+	discovered []config.Connection
 	connList   listPanel
 	active     *config.Connection
 	sess       Session
@@ -153,6 +154,28 @@ func New(o Options) Model {
 // ---- messages ----
 
 type PaletteMsg theme.Palette
+type discoveredMsg struct{ conns []config.Connection }
+
+type connSavedMsg struct {
+	id  string
+	err error
+}
+
+func (m Model) discover() tea.Cmd {
+	saved := m.conns
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		cs, _ := m.be.Discover(ctx, saved)
+		return discoveredMsg{cs}
+	}
+}
+
+// allConns is the [1] list: saved connections, then discovered ones.
+func (m Model) allConns() []config.Connection {
+	return append(append([]config.Connection(nil), m.conns...), m.discovered...)
+}
+
 type connsLoadedMsg struct {
 	conns []config.Connection
 	err   error
@@ -355,6 +378,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.conns = msg.conns
 		m.rebuildConnList()
+		discoverCmd := m.discover()
 		if m.initialConn != "" {
 			id := m.initialConn
 			m.initialConn = ""
@@ -363,9 +387,24 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.showError(fmt.Errorf("unknown connection %q", id)), nil
 			}
 			m.connecting = c.ID
-			return m, m.resolvePassword(c)
+			return m, tea.Batch(m.resolvePassword(c), discoverCmd)
 		}
+		return m, discoverCmd
+
+	case discoveredMsg:
+		m.discovered = msg.conns
+		m.rebuildConnList()
 		return m, nil
+
+	case connSavedMsg:
+		if msg.err != nil {
+			return m.showError(msg.err), nil
+		}
+		m.flash = m.st.Ok.Render("saved " + msg.id + " to connections.toml")
+		if m.active != nil && m.active.Ephemeral && m.active.ID == msg.id {
+			m.active.Ephemeral = false
+		}
+		return m, m.loadConns()
 
 	case passwordMsg:
 		if errors.Is(msg.err, secrets.ErrNeedsPrompt) {
@@ -592,16 +631,19 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 func (m *Model) rebuildConnList() {
 	sel := m.connList.selected()
 	var items []item
-	for _, c := range m.conns {
+	for _, c := range m.allConns() {
 		glyph := map[config.Transport]string{config.Docker: "docker", config.SSH: "ssh", config.Socket: "sock"}[c.Transport]
 		right := strings.TrimSpace(c.Group + " " + glyph)
+		if c.Ephemeral {
+			right = "unsaved " + glyph
+		}
 		title := c.DisplayName()
 		if m.active != nil && m.active.ID == c.ID {
 			title = "● " + title
 		} else {
 			title = "  " + title
 		}
-		items = append(items, item{Title: title, Right: right})
+		items = append(items, item{Title: title, Right: right, Dim: c.Ephemeral && !(m.active != nil && m.active.ID == c.ID)})
 	}
 	m.connList.items = items
 	if sel >= 0 {
@@ -918,7 +960,7 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 			if i < 0 || m.connecting != "" {
 				return m, nil
 			}
-			c := m.conns[i]
+			c := m.allConns()[i]
 			m.connecting = c.ID
 			return m, m.resolvePassword(c)
 		case panelTables:
@@ -985,6 +1027,17 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 			}
 			m.modal = modalDBPicker
 		}
+	case "save_connection":
+		if m.focus == panelConns {
+			if i := m.connList.selected(); i >= 0 {
+				c := m.allConns()[i]
+				if !c.Ephemeral {
+					return m.flashErr(c.DisplayName() + " is already saved"), nil
+				}
+				be := m.be
+				return m, func() tea.Msg { return connSavedMsg{c.ID, be.SaveConnection(c)} }
+			}
+		}
 	case "edit_config":
 		if err := m.be.EnsureConnectionsFile(); err != nil {
 			return m.showError(err), nil
@@ -993,7 +1046,7 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 	case "refresh":
 		switch m.focus {
 		case panelConns:
-			return m, m.loadConns()
+			return m, m.loadConns() // reloading also rediscovers containers
 		case panelTables:
 			if m.sess != nil {
 				return m, loadTables(m.sess, m.database)
@@ -1358,6 +1411,9 @@ func (m Model) footerLine() string {
 	switch m.focus {
 	case panelConns:
 		hints = []hint{{"connect", "connect"}, {"edit_config", "edit"}, {"filter", "filter"}}
+		if i := m.connList.selected(); i >= 0 && i < len(m.allConns()) && m.allConns()[i].Ephemeral {
+			hints = append([]hint{{"save_connection", "save"}}, hints...)
+		}
 	case panelTables:
 		hints = []hint{{"open", "open"}, {"switch_db", "database"}, {"filter", "filter"}}
 	case panelQuery:
@@ -1449,7 +1505,7 @@ func (m Model) panelViewH(p, w, h int) string {
 			title += " — connecting…"
 		}
 		var lines []string
-		if len(m.conns) == 0 {
+		if len(m.allConns()) == 0 {
 			lines = []string{m.st.Muted.Render(fmt.Sprintf(" No connections — press %s", m.km.Key(keymap.Connections, "edit_config")))}
 		} else if !focused && ih == 1 {
 			name := "not connected"

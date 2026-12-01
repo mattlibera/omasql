@@ -95,3 +95,33 @@ func TestClientAgainstFakeSocket(t *testing.T) {
 		t.Error(a)
 	}
 }
+
+func TestIsMySQLImage(t *testing.T) {
+	for img, want := range map[string]bool{
+		"mysql:8.0": true, "mariadb": true, "bitnami/mysql:8": true, "percona/percona-server:8.0": true,
+		"library/mariadb@sha256:abc": true, "redis:7": false, "mysql-exporter:1": false, "getmeili/meilisearch": false,
+	} {
+		if IsMySQLImage(img) != want {
+			t.Errorf("%s: want %v", img, want)
+		}
+	}
+}
+
+func TestCredentials(t *testing.T) {
+	root := Container{Env: []string{"MYSQL_ROOT_PASSWORD=r00t", "MYSQL_DATABASE=homestead", "MYSQL_USER=sail", "MYSQL_PASSWORD=pw"}}
+	if c := root.Credentials(); c.User != "root" || c.Password != "r00t" || c.Database != "homestead" || c.PasswordVar != "MYSQL_ROOT_PASSWORD" {
+		t.Errorf("root: %+v", c)
+	}
+	app := Container{Env: []string{"MARIADB_USER=app", "MARIADB_PASSWORD=pw", "MARIADB_RANDOM_ROOT_PASSWORD=1"}}
+	if c := app.Credentials(); c.User != "app" || c.Password != "pw" || !c.PasswordKnown {
+		t.Errorf("app: %+v", c)
+	}
+	empty := Container{Env: []string{"MYSQL_ALLOW_EMPTY_PASSWORD=yes"}}
+	if c := empty.Credentials(); c.User != "root" || !c.PasswordKnown || c.PasswordVar != "" {
+		t.Errorf("empty: %+v", c)
+	}
+	secretFile := Container{Env: []string{"MYSQL_ROOT_PASSWORD_FILE=/run/secrets/db"}}
+	if c := secretFile.Credentials(); c.PasswordKnown {
+		t.Errorf("file secret should be unknown: %+v", c)
+	}
+}
