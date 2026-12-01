@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -127,8 +128,77 @@ func TestEditorNonEditorKeysFallThrough(t *testing.T) {
 
 func TestHighlightWidth(t *testing.T) {
 	st := theme.NewStyles(theme.ANSI())
-	got := highlightLine(st, []rune("select '山田' -- note"), 0, 30, 3, false)
+	got := highlightLine(st, []rune("select '山田' -- note"), 0, 30, 3, false, 0, 4)
 	if w := ansi.StringWidth(got); w != 30 {
 		t.Fatalf("width %d", w)
+	}
+}
+
+func TestEditorVisualMode(t *testing.T) {
+	e := newEditor("select a, b from t;\nselect 2;")
+	edKeys(&e, "w", "v", "l", "l", "l")
+	if got := e.selectedText(); got != "a, b" {
+		t.Fatalf("visual text %q", got)
+	}
+	edKeys(&e, "d")
+	if e.Text() != "select  from t;\nselect 2;" || e.visual != visualNone {
+		t.Fatalf("visual d: %q", e.Text())
+	}
+	edKeys(&e, "u", "j", "V")
+	if e.selectedText() != "select 2;" {
+		t.Fatalf("V: %q", e.selectedText())
+	}
+	edKeys(&e, "k", "y")
+	if len(e.reg) != 2 || !e.regLine {
+		t.Fatalf("V y register: %v", e.reg)
+	}
+	if e.handleKey(key("enter")) {
+		t.Fatal("enter in visual should fall through so the app can run the selection")
+	}
+}
+
+func TestEditorDotRepeat(t *testing.T) {
+	e := newEditor("a1\na2\na3")
+	edKeys(&e, "d", "d", ".")
+	if e.Text() != "a3" {
+		t.Fatalf("dd . : %q", e.Text())
+	}
+	e = newEditor("x\ny")
+	edKeys(&e, "A")
+	typeText(&e, ";")
+	edKeys(&e, "esc", "j", ".")
+	if e.Text() != "x;\ny;" {
+		t.Fatalf("A; . : %q", e.Text())
+	}
+}
+
+func TestEditorCompletion(t *testing.T) {
+	e := newEditor("")
+	e.schema = &schemaInfo{tables: []string{"users", "user_roles", "orders"},
+		columns: map[string][]string{"users": {"id", "email", "created_at"}, "orders": {"id", "total"}}}
+	edKeys(&e, "i")
+	typeText(&e, "select * from user_r")
+	edKeys(&e, "tab") // single candidate: completes directly
+	if e.Text() != "select * from user_roles" {
+		t.Fatalf("unique completion: %q", e.Text())
+	}
+	typeText(&e, " r join orders o join users u on u.")
+	edKeys(&e, "tab")
+	if e.comp == nil || len(e.comp.items) != 3 {
+		t.Fatalf("alias columns: %+v", e.comp)
+	}
+	edKeys(&e, "tab", "enter")
+	if !strings.HasSuffix(e.Text(), "u.email") {
+		t.Fatalf("accept: %q", e.Text())
+	}
+	typeText(&e, " and o.to")
+	edKeys(&e, "tab")
+	if !strings.HasSuffix(e.Text(), "o.total") {
+		t.Fatalf("alias o: %q", e.Text())
+	}
+	typeText(&e, " sel")
+	edKeys(&e, "tab")
+	if !strings.HasSuffix(e.Text(), " select") {
+		t.Fatalf("keyword keeps lowercase: %q", e.Text())
 	}
 }

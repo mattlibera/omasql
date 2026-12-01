@@ -96,6 +96,7 @@ type Model struct {
 	input      textinput.Model // shared single-line input for : / save / confirm
 	confirm    *pendingRun
 	confirmDel *store.SavedQuery
+	schema     *schemaInfo
 
 	modal       modalKind
 	modalText   string
@@ -127,8 +128,10 @@ func New(o Options) Model {
 	m := Model{
 		be: o.Backend, km: o.Keymap, st: theme.NewStyles(o.Palette), themes: o.ThemeUpdates,
 		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection,
-		q: queryState{ed: newEditor("")},
+		schema: &schemaInfo{columns: map[string][]string{}},
 	}
+	m.q = queryState{ed: newEditor("")}
+	m.q.ed.schema = m.schema
 	return m
 }
 
@@ -371,6 +374,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.showError(msg.err), nil
 		}
 		m.database, m.tables = msg.database, msg.tables
+		m.schema.tables = nil
+		for _, t := range msg.tables {
+			m.schema.tables = append(m.schema.tables, t.Name)
+		}
+		var schemaCmd tea.Cmd
+		if m.sess != nil && msg.database != "" {
+			schemaCmd = loadSchema(m.sess, msg.database)
+		}
 		var dbItems []item
 		for _, d := range msg.dbs {
 			dbItems = append(dbItems, item{Title: d})
@@ -378,7 +389,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dbPicker.setItems(dbItems)
 		m.rebuildTableList()
 		m.grid = grid{seq: m.grid.seq + 1}
-		return m, m.schedulePreview()
+		return m, tea.Batch(m.schedulePreview(), schemaCmd)
+
+	case schemaMsg:
+		if msg.database == m.database {
+			m.schema.columns = msg.columns
+		}
+		return m, nil
 
 	case previewMsg:
 		if msg.seq != m.previewSeq {
@@ -505,6 +522,8 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		m.q.cancel()
 	}
 	m.q = queryState{ed: newEditor(""), runSeq: m.q.runSeq + 1}
+	m.schema.tables, m.schema.columns = nil, map[string][]string{}
+	m.q.ed.schema = m.schema
 	m.mainTab = mainData
 	m.rebuildConnList()
 	m.focus, m.lastSide = panelTables, panelTables
@@ -664,6 +683,19 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.focus == panelMain {
 		g := m.activeGrid()
 		if kind, fetch := g.action(a); fetch {
+			if g.static && m.mainTab == mainQuery && len(m.q.results) > 1 {
+				switch kind {
+				case pageNext:
+					m.showResult(m.q.resIdx + 1)
+				case pagePrev:
+					m.showResult(m.q.resIdx - 1)
+				case pageFirst:
+					m.showResult(0)
+				case pageLast:
+					m.showResult(len(m.q.results) - 1)
+				}
+				return m, nil
+			}
 			if m.sess == nil || g.static {
 				return m, nil
 			}

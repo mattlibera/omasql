@@ -23,7 +23,8 @@ type Session interface {
 	Columns(ctx context.Context, database, table string) ([]db.Column, error)
 	FetchPage(ctx context.Context, r db.PageRequest) (db.Page, error)
 	Run(ctx context.Context, stmt string) (db.Result, error)
-	RunAll(ctx context.Context, src string) (db.Result, int, error)
+	RunAll(ctx context.Context, src string) ([]db.Result, error)
+	SchemaColumns(ctx context.Context, database string) (map[string][]string, error)
 	Log() []db.LogEntry
 	Close() error
 }

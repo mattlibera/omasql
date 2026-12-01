@@ -34,6 +34,8 @@ type queryState struct {
 	name, path   string // set when the buffer came from (or was saved to) a file
 	status       string
 	runSeq       int
+	results      []db.Result // one per statement from the last run
+	resIdx       int
 }
 
 type pendingRun struct {
@@ -44,12 +46,27 @@ type pendingRun struct {
 }
 
 type queryDoneMsg struct {
-	seq int
-	sql string
-	res db.Result
-	n   int
-	all bool
-	err error
+	seq     int
+	sql     string
+	results []db.Result
+	err     error
+}
+
+type schemaMsg struct {
+	database string
+	columns  map[string][]string
+}
+
+func loadSchema(s Session, database string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := ctxT()
+		defer cancel()
+		cols, err := s.SchemaColumns(ctx, database)
+		if err != nil {
+			return nil
+		}
+		return schemaMsg{database, cols}
+	}
 }
 
 type listsMsg struct {
@@ -124,6 +141,7 @@ func (m *Model) applyLists(msg listsMsg) {
 // openQuery loads text into the editor and focuses it.
 func (m *Model) openQuery(text, name, path string) {
 	m.q.ed = newEditor(text)
+	m.q.ed.schema = m.schema
 	m.q.name, m.q.path, m.q.status = name, path, ""
 	m.q.focusResults = false
 	m.mainTab = mainQuery
@@ -189,21 +207,27 @@ func (m Model) execRun(sql string, all bool) (Model, tea.Cmd) {
 	seq, sess, connID := m.q.runSeq, m.sess, m.connID()
 	return m, func() tea.Msg {
 		defer cancel()
-		var res db.Result
-		var n int
+		var results []db.Result
 		var err error
 		if all {
-			res, n, err = sess.RunAll(ctx, sql)
+			results, err = sess.RunAll(ctx, sql)
 		} else {
-			res, err = sess.Run(ctx, sql)
-			n = 1
+			var r db.Result
+			r, err = sess.Run(ctx, sql)
+			if err == nil {
+				results = []db.Result{r}
+			}
 		}
-		e := store.HistoryEntry{At: time.Now(), SQL: strings.TrimSpace(sql), TookMs: res.Took.Milliseconds(), Rows: int64(len(res.Rows)) + res.Affected}
+		e := store.HistoryEntry{At: time.Now(), SQL: strings.TrimSpace(sql)}
+		for _, r := range results {
+			e.TookMs += r.Took.Milliseconds()
+			e.Rows += int64(len(r.Rows)) + r.Affected
+		}
 		if err != nil {
 			e.Err = err.Error()
 		}
 		_ = store.AppendHistory(connID, e)
-		return queryDoneMsg{seq: seq, sql: sql, res: res, n: n, all: all, err: err}
+		return queryDoneMsg{seq: seq, sql: sql, results: results, err: err}
 	}
 }
 
@@ -212,30 +236,45 @@ func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	m.q.running, m.q.cancel = false, nil
-	r := msg.res
+	m.q.results = msg.results
+	m.q.status = ""
 	switch {
 	case errors.Is(msg.err, db.ErrCancelled):
 		m.q.res.setMessage(m.st.Error.Render("cancelled"))
 	case msg.err != nil:
-		m.q.res.setMessage(m.st.Error.Render(oneLine(msg.err.Error())))
-	case r.HasRows:
-		m.q.res.setResult(r.Columns, r.Rows, r.Truncated, r.Took)
+		e := oneLine(msg.err.Error())
+		if n := len(msg.results); n > 0 {
+			e += fmt.Sprintf(" (%d earlier statements ran)", n)
+		}
+		m.q.res.setMessage(m.st.Error.Render(e))
 	default:
+		m.showResult(len(msg.results) - 1)
+	}
+	return m, m.loadLists()
+}
+
+// showResult displays result i of the last run.
+func (m *Model) showResult(i int) {
+	if len(m.q.results) == 0 {
+		m.q.res.setMessage(m.st.Muted.Render("no statements ran"))
+		return
+	}
+	i = min(max(i, 0), len(m.q.results)-1)
+	m.q.resIdx = i
+	r := m.q.results[i]
+	if r.HasRows {
+		m.q.res.setResult(r.Columns, r.Rows, r.Truncated, r.Took)
+	} else {
 		s := fmt.Sprintf("%d rows affected · %dms", r.Affected, r.Took.Milliseconds())
 		if r.LastInsertID > 0 {
 			s += fmt.Sprintf(" · last insert id %d", r.LastInsertID)
 		}
-		if msg.all && msg.n > 1 {
-			s = fmt.Sprintf("%d statements ran · last: %s", msg.n, s)
-		}
-		m.q.res.setMessage(m.st.Ok.Render(s))
+		m.q.res.setMessage(m.st.Ok.Render(s) + m.st.Muted.Render("  "+oneLine(r.SQL)))
 	}
-	if msg.all && msg.n > 1 && r.HasRows && msg.err == nil {
-		m.q.status = fmt.Sprintf("%d statements ran; showing the last result", msg.n)
-	} else {
-		m.q.status = ""
+	if n := len(m.q.results); n > 1 {
+		m.q.status = fmt.Sprintf("result %d/%d (%s/%s in results)", i+1, n,
+			m.km.Key(keymap.Grid, "page_prev"), m.km.Key(keymap.Grid, "page_next"))
 	}
-	return m, m.loadLists()
 }
 
 func (m Model) runUnderCursor() (Model, tea.Cmd) {
@@ -317,6 +356,23 @@ var editorUniversal = map[string]bool{
 func (m Model) onEditorKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := k.String()
 	ed := &m.q.ed
+	if ed.visual != visualNone {
+		if a, ok := m.km.MatchOnly(keymap.Query, key); ok && (a == "run" || a == "run_all" || a == "explain") {
+			text := ed.selectedText()
+			ed.visual = visualNone
+			if a == "explain" {
+				return m.startRun("EXPLAIN "+strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), ";")), false)
+			}
+			return m.startRun(text, true)
+		}
+		if ed.handleKey(k) {
+			return m, nil
+		}
+		if a, ok := m.km.MatchOnly(keymap.Universal, key); ok && editorUniversal[string(a)] {
+			return m.universalAction(string(a))
+		}
+		return m, nil
+	}
 	if ed.insert {
 		if a, ok := m.km.MatchOnly(keymap.Query, key); ok && (a == "run_all" || a == "save") {
 			return m.queryAction(string(a))
@@ -342,6 +398,12 @@ func (m Model) queryAction(a string) (tea.Model, tea.Cmd) {
 		return m.runUnderCursor()
 	case "run_all":
 		return m.startRun(m.q.ed.Text(), true)
+	case "explain":
+		st, ok := db.StatementAt(m.q.ed.Text(), m.q.ed.Offset())
+		if !ok {
+			return m, nil
+		}
+		return m.startRun("EXPLAIN "+st.Text, false)
 	case "external_editor":
 		return m, m.externalEdit()
 	case "save":

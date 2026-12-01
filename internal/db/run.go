@@ -109,19 +109,17 @@ func cancelErr(err error, mu *sync.Mutex, killed *bool) error {
 }
 
 // RunAll runs every statement in src in order, stopping at the first error.
-// It returns the last result plus how many statements ran.
-func (s *Session) RunAll(ctx context.Context, src string) (Result, int, error) {
-	var last Result
-	n := 0
-	for _, st := range SplitStatements(src) {
+// It returns one result per statement that ran (plus the failing one).
+func (s *Session) RunAll(ctx context.Context, src string) ([]Result, error) {
+	var out []Result
+	for i, st := range SplitStatements(src) {
 		r, err := s.Run(ctx, st.Text)
 		if err != nil {
-			return r, n, fmt.Errorf("statement %d: %w", n+1, err)
+			return out, fmt.Errorf("statement %d: %w", i+1, err)
 		}
-		last = r
-		n++
+		out = append(out, r)
 	}
-	return last, n, nil
+	return out, nil
 }
 
 // ---- command log ----

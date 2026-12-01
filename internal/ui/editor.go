@@ -28,6 +28,17 @@ type vimEditor struct {
 	top     int
 	left    int
 	dirty   bool
+
+	visual     int // visualNone | visualChar | visualLine
+	vrow, vcol int // visual anchor
+
+	lastChange []tea.KeyPressMsg // for `.`
+	rec        []tea.KeyPressMsg
+	recording  bool
+	replaying  bool
+
+	comp   *completion
+	schema *schemaInfo
 }
 
 type edSnap struct {
@@ -300,10 +311,54 @@ func (e *vimEditor) paste(after bool) {
 // handleKey applies a key. It returns false if the key isn't an editor key,
 // so the caller can treat it as a command.
 func (e *vimEditor) handleKey(k tea.KeyPressMsg) bool {
-	if e.insert {
-		return e.insertKey(k)
+	key := k.String()
+	if e.insert && e.comp != nil && e.completionKey(k) {
+		return true
 	}
-	return e.normalKey(k.String())
+	if !e.insert && e.visual != visualNone {
+		return e.visualKey(key)
+	}
+	if !e.insert && e.pending == "" && !e.replaying {
+		switch key {
+		case ".":
+			e.repeatLast()
+			return true
+		case "v", "V":
+			e.visual = visualChar
+			if key == "V" {
+				e.visual = visualLine
+			}
+			e.vrow, e.vcol = e.row, e.col
+			return true
+		}
+	}
+	startRec := !e.replaying && !e.insert && e.pending == "" && changeStarters[key]
+	var ok bool
+	if e.insert {
+		if (key == "tab" || key == "ctrl+n") && e.openCompletion() {
+			ok = true
+		} else {
+			ok = e.insertKey(k)
+		}
+	} else {
+		ok = e.normalKey(key)
+	}
+	if !e.replaying {
+		if startRec {
+			e.rec, e.recording = []tea.KeyPressMsg{k}, true
+		} else if e.recording && ok {
+			e.rec = append(e.rec, k)
+		}
+		if e.recording && !e.insert && e.pending == "" {
+			e.lastChange, e.recording = e.rec, false
+		}
+	}
+	if e.insert {
+		e.refreshCompletion()
+	} else {
+		e.comp = nil
+	}
+	return ok
 }
 
 func (e *vimEditor) insertKey(k tea.KeyPressMsg) bool {
@@ -350,6 +405,7 @@ func (e *vimEditor) insertKey(k tea.KeyPressMsg) bool {
 		e.col = len(e.line())
 	case "tab":
 		e.insertText("  ")
+	case "shift+tab":
 	case "space":
 		e.insertText(" ")
 	default:
@@ -511,6 +567,12 @@ func (e *vimEditor) normalKey(key string) bool {
 }
 
 func (e *vimEditor) modeName() string {
+	switch e.visual {
+	case visualChar:
+		return "VISUAL"
+	case visualLine:
+		return "VISUAL LINE"
+	}
 	if e.insert {
 		return "INSERT"
 	}
@@ -549,10 +611,14 @@ func (e *vimEditor) render(st theme.Styles, w, h int, focused bool) []string {
 		if focused && i == e.row {
 			cursor = e.col
 		}
-		out = append(out, num+" "+highlightLine(st, e.lines[i], e.left, tw, cursor, e.insert))
+		s0, s1 := e.selectionCols(i)
+		out = append(out, num+" "+highlightLine(st, e.lines[i], e.left, tw, cursor, e.insert, s0, s1))
 	}
 	for len(out) < h {
 		out = append(out, st.Muted.Render(strings.Repeat(" ", gutter-1)+"~"))
+	}
+	if focused {
+		out = e.overlayCompletion(st, out, gutter, w)
 	}
 	return out
 }
@@ -574,7 +640,7 @@ func init() {
 // highlightLine renders runes [left, left+w) of a line with simple SQL
 // highlighting, marking the cursor cell. Multi-line strings and block
 // comments are highlighted per line only.
-func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool) string {
+func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool, sel0, sel1 int) string {
 	kw := lipgloss.NewStyle().Foreground(st.P.Magenta).Bold(true)
 	str := lipgloss.NewStyle().Foreground(st.P.Green)
 	num := lipgloss.NewStyle().Foreground(st.P.Orange)
@@ -655,9 +721,12 @@ func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool) 
 		if used+cw > w {
 			break
 		}
-		if i == cursor {
+		switch {
+		case i == cursor:
 			b.WriteString(cursorStyle(st, insert).Render(ch))
-		} else {
+		case i >= sel0 && i < sel1:
+			b.WriteString(styles[i].Background(st.P.Selection).Render(ch))
+		default:
 			b.WriteString(styles[i].Render(ch))
 		}
 		used += cw

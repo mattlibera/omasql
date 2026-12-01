@@ -36,17 +36,20 @@ func (f *fakeSession) Run(_ context.Context, stmt string) (db.Result, error) {
 	return db.Result{SQL: stmt, Affected: 3}, nil
 }
 
-func (f *fakeSession) RunAll(ctx context.Context, src string) (db.Result, int, error) {
-	var last db.Result
-	n := 0
+func (f *fakeSession) RunAll(ctx context.Context, src string) ([]db.Result, error) {
+	var out []db.Result
 	for _, st := range db.SplitStatements(src) {
 		r, err := f.Run(ctx, st.Text)
 		if err != nil {
-			return r, n, err
+			return out, err
 		}
-		last, n = r, n+1
+		out = append(out, r)
 	}
-	return last, n, nil
+	return out, nil
+}
+
+func (f *fakeSession) SchemaColumns(context.Context, string) (map[string][]string, error) {
+	return map[string][]string{"users": {"id", "name"}, "orders": {"id", "total"}}, nil
 }
 
 func (f *fakeSession) Log() []db.LogEntry {
@@ -593,5 +596,66 @@ func TestRunAllAndErrors(t *testing.T) {
 	d.keys("enter")
 	if !strings.Contains(d.view(), "syntax error near boom") {
 		t.Fatalf("error not shown:\n%s", d.view())
+	}
+}
+
+func TestMultipleResultsAndExplain(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", "3", "n")
+	d.typeText("select 1;")
+	d.keys("enter")
+	d.typeText("update t set a=1 where id=1;")
+	d.keys("enter")
+	d.typeText("select 2")
+	d.keys("esc", "ctrl+x")
+	if len(d.m.q.results) != 3 || d.m.q.resIdx != 2 || !strings.Contains(d.view(), "result 3/3") {
+		t.Fatalf("results %d idx %d\n%s", len(d.m.q.results), d.m.q.resIdx, d.view())
+	}
+	d.keys("tab", ",")
+	if d.m.q.resIdx != 1 || !strings.Contains(d.view(), "3 rows affected") {
+		t.Fatalf("prev result: %d\n%s", d.m.q.resIdx, d.view())
+	}
+	d.keys("tab", "ctrl+e")
+	if last := be.sess.ran[len(be.sess.ran)-1]; last != "EXPLAIN select 2" {
+		t.Fatalf("explain ran %q", last)
+	}
+	// visual selection runs only the selection
+	d.keys("g", "g", "V", "enter")
+	if last := be.sess.ran[len(be.sess.ran)-1]; last != "select 1" {
+		t.Fatalf("visual run ran %q", last)
+	}
+	// completion uses loaded schema
+	if len(d.m.schema.columns["orders"]) != 2 {
+		t.Fatal("schema columns not loaded")
+	}
+}
+
+func TestScreenPagingFlowsAcrossPages(t *testing.T) {
+	d := newDriver(t, &fakeBackend{conns: conns()})
+	d.keys("j", "space", "space") // connect prod, open users
+	d.m.grid.limit = 100
+	d.keys("R")
+	h := d.m.grid.viewH
+	if h == 0 {
+		t.Fatal("viewH not set")
+	}
+	d.keys("ctrl+f")
+	if d.m.grid.cur != h {
+		t.Fatalf("ctrl+f moved to %d, want %d", d.m.grid.cur, h)
+	}
+	for i := 0; i < 20 && d.m.grid.start == 0; i++ {
+		d.keys("ctrl+f")
+	}
+	if d.m.grid.start != 100 || d.m.grid.cur != 0 {
+		t.Fatalf("ctrl+f at the last row should load the next page: start=%d cur=%d", d.m.grid.start, d.m.grid.cur)
+	}
+	d.keys("ctrl+b")
+	if d.m.grid.start != 0 || d.m.grid.cur != 99 {
+		t.Fatalf("ctrl+b at the first row should load the previous page: start=%d cur=%d", d.m.grid.start, d.m.grid.cur)
+	}
+	d.keys("ctrl+b")
+	if d.m.grid.cur != 99-h {
+		t.Fatalf("ctrl+b scrolls a screen: cur=%d", d.m.grid.cur)
 	}
 }

@@ -100,6 +100,26 @@ func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, erro
 	return out, rows.Err()
 }
 
+// SchemaColumns returns column names per table for a whole database, for
+// editor completion.
+func (s *Session) SchemaColumns(ctx context.Context, db string) (map[string][]string, error) {
+	rows, err := s.query(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`, db)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var t, c string
+		if err := rows.Scan(&t, &c); err != nil {
+			return nil, err
+		}
+		out[t] = append(out[t], c)
+	}
+	return out, rows.Err()
+}
+
 // PrimaryKey returns PK column names in key order.
 func PrimaryKey(cols []Column) []string {
 	var out []string

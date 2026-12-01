@@ -183,6 +183,7 @@ omasql should feel like a sibling of lazygit and lazydocker. If you know lazygit
 |---|---|
 | `h j k l`, `w`/`b`, `0`/`$`, `gg`/`G` | Move by cell, column jump, row start/end, first/last row |
 | `,` `.` / `<` `>` | Previous / next page; first / last page |
+| `⌃f` / `⌃b` | Scroll a screen down / up; at the last or first loaded row, load the next or previous page |
 | `H` / `L` | Scroll half a screen of columns left / right |
 | `i` / `e` | Edit cell inline / in `$EDITOR` |
 | `⌃n` / `⌃d` | Set the cell to `NULL` / `DEFAULT` |
@@ -274,7 +275,7 @@ internal/ui           bubbletea models: picker, sidebar, grid, record, structure
 ## 10. Milestones
 
 1. **M1 — Connect and browse:** config, keyring, tcp/socket/docker/ssh transports, connection picker, sidebar, read-only paginated grid, Omarchy theme with live reload. *Usable daily from here.*
-2. **M2 — Query:** the modal vim editor (the largest single piece of work in this milestone), highlighting, `$EDITOR` handoff, `:` one-liners, `@` command log, history, saved queries, cancel, `exec`/`ls`/`test` CLI. The unsafe-statement guard from §7 lands here too, because the editor makes writes possible. *Still open: completion, visual mode, `.` repeat, multiple result sets, one-key `EXPLAIN`.*
+2. **M2 — Query:** the modal vim editor (the largest single piece of work in this milestone), highlighting, `$EDITOR` handoff, `:` one-liners, `@` command log, history, saved queries, cancel, `exec`/`ls`/`test` CLI. The unsafe-statement guard from §7 lands here too, because the editor makes writes possible. Also done: `v`/`V` visual mode (`⏎` runs the selection), `.` repeat, `tab` completion (tables, columns resolved through aliases, keywords), one result per statement switched with `,`/`.`, and `⌃e` for `EXPLAIN`.
 3. **M3 — Edit:** staged changes, commit preview, record view, the safety layer.
 4. **M4 — Discovery and polish:** Docker auto-discovery, `omasql .`, structure view, process list, export/yank formats, completion, `tunnel`/`dump`/`shell`, PKGBUILD and launcher.
 

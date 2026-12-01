@@ -193,6 +193,20 @@ func (g *grid) action(a string) (pageKind, bool) {
 		g.col = max(g.col-max(1, g.viewCols/2), 0)
 	case "scroll_right":
 		g.col = min(g.col+max(1, g.viewCols/2), max(0, len(g.cols)-1))
+	case "screen_down":
+		if n > 0 && g.cur >= n-1 && g.hasNext && !g.static {
+			return pageNext, true
+		}
+		full := max(1, g.viewH)
+		g.cur = min(g.cur+full, max(0, n-1))
+		g.top = min(g.top+full, max(0, n-full))
+	case "screen_up":
+		if g.cur == 0 && g.hasPrev && !g.static {
+			return pagePrev, true
+		}
+		full := max(1, g.viewH)
+		g.cur = max(g.cur-full, 0)
+		g.top = max(g.top-full, 0)
 	case "half_down":
 		g.cur = min(g.cur+half, max(0, n-1))
 	case "half_up":

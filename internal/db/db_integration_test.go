@@ -187,9 +187,13 @@ func TestRunAndCancel(t *testing.T) {
 		if !found {
 			t.Errorf("%s: KILL QUERY not logged", s.name)
 		}
-		_, n, err := sess.RunAll(ctx, "select 1; select 2; select nope_col from fixture.users")
-		if err == nil || n != 2 {
-			t.Errorf("%s RunAll: %d %v", s.name, n, err)
+		rs, err := sess.RunAll(ctx, "select 1; select 2; select nope_col from fixture.users")
+		if err == nil || len(rs) != 2 || string(rs[1].Rows[0][0].Raw) != "2" {
+			t.Errorf("%s RunAll: %d %v", s.name, len(rs), err)
+		}
+		cols, err := sess.SchemaColumns(ctx, "fixture")
+		if err != nil || len(cols["order_items"]) != 3 || cols["users"][0] != "id" {
+			t.Errorf("%s SchemaColumns: %v %v", s.name, cols, err)
 		}
 	}
 }
