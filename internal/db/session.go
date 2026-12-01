@@ -138,6 +138,9 @@ func mysqlConfig(c config.Connection, password string, t Target) *mysql.Config {
 	mc.Timeout = 10 * time.Second
 	mc.Params = map[string]string{}
 	mc.AllowNativePasswords = true
+	// Report matched (not just changed) rows, so an UPDATE that sets a value
+	// to what it already was still counts as having found its row.
+	mc.ClientFoundRows = true
 	if t.Dial != nil {
 		name := fmt.Sprintf("omasql-%d", dialSeq.Add(1))
 		mysql.RegisterDialContext(name, t.Dial)

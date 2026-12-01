@@ -13,9 +13,10 @@ func QuoteIdent(name string) string {
 }
 
 type Value struct {
-	Null   bool
-	Raw    []byte
-	Binary bool
+	Null    bool
+	Raw     []byte
+	Binary  bool
+	Default bool // only for staged edits: use the column default
 }
 
 func (v Value) arg() any {

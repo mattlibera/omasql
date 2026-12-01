@@ -197,3 +197,45 @@ func TestRunAndCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyChanges(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		sess.Run(ctx, "CREATE TABLE IF NOT EXISTS fixture.edit_t (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(20), note VARCHAR(20) DEFAULT 'dflt')")
+		sess.Run(ctx, "TRUNCATE fixture.edit_t")
+		sess.Run(ctx, "INSERT INTO fixture.edit_t (id, name) VALUES (1,'a'),(2,'b'),(3,'c')")
+		cols, _ := sess.Columns(ctx, "fixture", "edit_t")
+		stmts, _ := BuildChanges("fixture", "edit_t", cols, []RowChange{
+			{Kind: ChangeUpdate, PK: []Value{v("1")}, Set: map[int]Value{1: v("a")}}, // same value still matches
+			{Kind: ChangeUpdate, PK: []Value{v("2")}, Set: map[int]Value{1: v("B2"), 2: {Null: true}}},
+			{Kind: ChangeDelete, PK: []Value{v("3")}},
+			{Kind: ChangeInsert, Set: map[int]Value{0: {Default: true}, 1: v("new"), 2: {Default: true}}},
+		})
+		if err := sess.ApplyChanges(ctx, stmts); err != nil {
+			t.Fatalf("%s apply: %v", s.name, err)
+		}
+		r, _ := sess.Run(ctx, "SELECT id, name, COALESCE(note,'<null>') FROM fixture.edit_t ORDER BY id")
+		var got []string
+		for _, row := range r.Rows {
+			got = append(got, string(row[0].Raw)+":"+string(row[1].Raw)+":"+string(row[2].Raw))
+		}
+		if strings.Join(got, " ") != "1:a:dflt 2:B2:<null> 4:new:dflt" {
+			t.Errorf("%s after apply: %v", s.name, got)
+		}
+		// a vanished row rolls the whole batch back
+		stmts, _ = BuildChanges("fixture", "edit_t", cols, []RowChange{
+			{Kind: ChangeUpdate, PK: []Value{v("1")}, Set: map[int]Value{1: v("changed")}},
+			{Kind: ChangeDelete, PK: []Value{v("99")}},
+		})
+		err := sess.ApplyChanges(ctx, stmts)
+		if err == nil || !strings.Contains(err.Error(), "nothing was saved") {
+			t.Errorf("%s missing row: %v", s.name, err)
+		}
+		r, _ = sess.Run(ctx, "SELECT name FROM fixture.edit_t WHERE id = 1")
+		if string(r.Rows[0][0].Raw) != "a" {
+			t.Errorf("%s rollback failed: %s", s.name, r.Rows[0][0].Raw)
+		}
+		sess.Run(ctx, "DROP TABLE fixture.edit_t")
+	}
+}
