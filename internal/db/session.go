@@ -36,6 +36,16 @@ type Target struct {
 	Close         func() error
 }
 
+// DialContext opens a raw connection to the server over the target's
+// transport (used by tunnels).
+func (t Target) DialContext(ctx context.Context) (net.Conn, error) {
+	if t.Dial != nil {
+		return t.Dial(ctx, t.Addr)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, t.Network, t.Addr)
+}
+
 // Describe is a short human form, e.g. "docker 127.0.0.1:33306".
 func (t Target) Describe(c config.Connection) string {
 	return fmt.Sprintf("%s %s", c.Transport, t.Addr)

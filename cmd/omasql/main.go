@@ -33,6 +33,11 @@ var version = "dev"
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
+		var ec exitCode
+		if errors.As(err, &ec) {
+			os.Exit(int(ec)) // a client's own status; it already said why
+		}
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
 }
@@ -44,7 +49,7 @@ func newRootCmd() *cobra.Command {
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
-		SilenceErrors: false,
+		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			initial := ""
 			var extra []config.Connection
@@ -61,7 +66,7 @@ func newRootCmd() *cobra.Command {
 			return runTUI(initial, extra)
 		},
 	}
-	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd())
+	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd(), newTunnelCmd(), newShellCmd(), newDumpCmd())
 	return root
 }
 

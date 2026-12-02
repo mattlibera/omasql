@@ -96,6 +96,12 @@ func (b *realBackend) deps() db.Deps {
 	return d
 }
 
+// ResolveTarget resolves c's transport (docker, ssh, …) without connecting.
+func ResolveTarget(ctx context.Context, c config.Connection) (db.Target, error) {
+	b := NewRealBackend().(*realBackend)
+	return db.ResolveTarget(ctx, c, b.deps())
+}
+
 func (b *realBackend) Connect(ctx context.Context, c config.Connection, pw string) (Session, error) {
 	t, err := db.ResolveTarget(ctx, c, b.deps())
 	if err != nil {

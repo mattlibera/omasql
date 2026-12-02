@@ -69,7 +69,12 @@ omasql [connection]              # TUI
 omasql ls [--json]               # saved connections
 omasql test <connection>         # check a connection
 omasql exec <connection> "sql"   # -f table|csv|tsv|json; --yes for destructive SQL
+omasql tunnel <connection>       # forward a local port to it (docker/ssh/socket); -p to pick the port
+omasql shell <connection>        # mycli, mariadb or mysql over that tunnel; args after -- go to the client
+omasql dump <connection> [tables…] [-- mysqldump args]   # SQL to stdout
 ```
+
+Anywhere a connection id goes, a project directory (`.`) works too. `shell` and `dump` need a client on your PATH (`omarchy pkg add mariadb-clients`, or mycli). The password goes into a temporary 0600 option file, never onto the command line. On read-only connections `shell` starts the session read-only, but `tunnel` can't enforce that, and says so when it starts.
 
 ## Development
 

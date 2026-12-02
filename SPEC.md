@@ -245,7 +245,6 @@ omasql                         # TUI, connection picker
 omasql <conn>                  # TUI, straight into a connection
 omasql .                       # TUI, project-detected connection
 omasql ls [--json]             # list connections
-omasql add / edit / rm <conn>  # manage connections (interactive form via the same TUI widgets)
 omasql test <conn>             # connectivity check with transport diagnostics
 omasql exec <conn> "<sql>" [--format table|csv|json|tsv]   # also reads SQL from stdin
 omasql dump <conn> [tables…]   # wraps mysqldump/mariadb-dump over the same transport
@@ -253,7 +252,7 @@ omasql tunnel <conn>           # expose the resolved connection on a local port,
 omasql shell <conn>            # hand off to mycli/mariadb CLI over the same transport
 ```
 
-`tunnel` is the escape hatch: any tool (Tinkerwell, a migration script, `mycli`) gets the Docker or SSH resolution for free.
+`tunnel` is the escape hatch: any tool (Tinkerwell, a migration script, `mycli`) gets the Docker or SSH resolution for free. `shell` and `dump` run on top of it. They check the credentials through the tunnel first, then run the client: mycli first, otherwise the client matching the server's flavour, with the flavour detected from `--version` because Arch's `mysql` is MariaDB's. The password goes in a temporary 0600 `--defaults-extra-file` (mycli gets `MYSQL_PWD`). Read-only connections get `--init-command=SET SESSION TRANSACTION READ ONLY`. `dump` adds `--single-transaction --no-tablespaces`. The client's exit status is passed through, and ctrl+c goes to the client.
 
 ## 9. Architecture
 
