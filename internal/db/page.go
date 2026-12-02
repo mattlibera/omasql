@@ -33,14 +33,46 @@ type PageRequest struct {
 	DB, Table string
 	Columns   []Column
 	Limit     int
-	After     []Value // keyset: rows after these PK values
-	Before    []Value // keyset: rows before these PK values
-	Last      bool    // keyset: the final page
-	Offset    int     // only used when the table has no primary key
+	// Where is a raw SQL condition from the filter bar ("" = none).
+	Where string
+	// Sort orders by this column (then the PK); "" = PK order.
+	Sort string
+	Desc bool
+
+	After  []Value // keyset: rows after these key values
+	Before []Value // keyset: rows before these key values
+	Last   bool    // keyset: the final page
+	Offset int     // used when keyset paging isn't possible
 }
 
-// descending reports whether the query walks the key backwards.
-func (r PageRequest) descending() bool { return r.Before != nil || r.Last }
+// backwards reports whether the query walks the key backwards.
+func (r PageRequest) backwards() bool { return r.Before != nil || r.Last }
+
+// KeyColumns returns the columns that order and page r, and whether keyset
+// paging works for them. Keyset needs a primary key and, when sorting by
+// another column, that column must be NOT NULL (NULLs break row-value
+// comparison); otherwise paging falls back to OFFSET.
+func KeyColumns(r PageRequest) (key []string, keyset bool) {
+	pk := PrimaryKey(r.Columns)
+	if r.Sort == "" {
+		return pk, len(pk) > 0
+	}
+	key = []string{r.Sort}
+	for _, p := range pk {
+		if p != r.Sort {
+			key = append(key, p)
+		}
+	}
+	if len(pk) == 0 {
+		return key, false
+	}
+	for _, c := range r.Columns {
+		if c.Name == r.Sort {
+			return key, !c.Nullable || c.PK
+		}
+	}
+	return key, false
+}
 
 type Page struct {
 	Rows [][]Value
@@ -59,45 +91,79 @@ func BuildPageQuery(r PageRequest) (string, []any) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "SELECT %s FROM %s.%s", strings.Join(cols, ", "), QuoteIdent(r.DB), QuoteIdent(r.Table))
 
-	pk := PrimaryKey(r.Columns)
-	if len(pk) == 0 {
-		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", r.Limit+1, r.Offset)
-		return b.String(), nil
-	}
-	qpk := make([]string, len(pk))
-	for i, p := range pk {
-		qpk[i] = QuoteIdent(p)
-	}
+	var conds []string
 	var args []any
-	cursor, op := r.After, ">"
-	if r.Before != nil {
-		cursor, op = r.Before, "<"
+	if w := strings.TrimSpace(r.Where); w != "" {
+		// Newlines end any trailing -- or # comment in the filter.
+		conds = append(conds, "(\n"+w+"\n)")
 	}
-	if cursor != nil && !r.Last {
-		ph := strings.TrimSuffix(strings.Repeat("?, ", len(pk)), ", ")
-		fmt.Fprintf(&b, " WHERE (%s) %s (%s)", strings.Join(qpk, ", "), op, ph)
-		for _, v := range cursor {
-			args = append(args, v.arg())
+	key, keyset := KeyColumns(r)
+	qkey := make([]string, len(key))
+	for i, k := range key {
+		qkey[i] = QuoteIdent(k)
+	}
+	desc := r.Desc
+	if keyset {
+		cursor, op := r.After, ">"
+		if r.Before != nil {
+			cursor, op = r.Before, "<"
+		}
+		if desc {
+			op = map[string]string{">": "<", "<": ">"}[op]
+		}
+		if cursor != nil && !r.Last {
+			ph := strings.TrimSuffix(strings.Repeat("?, ", len(key)), ", ")
+			conds = append(conds, fmt.Sprintf("(%s) %s (%s)", strings.Join(qkey, ", "), op, ph))
+			for _, v := range cursor {
+				args = append(args, v.arg())
+			}
+		}
+		if r.backwards() {
+			desc = !desc
 		}
 	}
-	order := qpk
-	if r.descending() {
-		order = make([]string, len(qpk))
-		for i, p := range qpk {
-			order[i] = p + " DESC"
-		}
+	if len(conds) > 0 {
+		b.WriteString(" WHERE " + strings.Join(conds, " AND "))
 	}
-	fmt.Fprintf(&b, " ORDER BY %s LIMIT %d", strings.Join(order, ", "), r.Limit+1)
+	if len(qkey) > 0 {
+		order := make([]string, len(qkey))
+		for i, k := range qkey {
+			order[i] = k
+			if desc {
+				order[i] += " DESC"
+			}
+		}
+		b.WriteString(" ORDER BY " + strings.Join(order, ", "))
+	}
+	if keyset {
+		fmt.Fprintf(&b, " LIMIT %d", r.Limit+1)
+	} else {
+		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", r.Limit+1, r.Offset)
+	}
 	return b.String(), args
 }
 
-// PKValues extracts the primary-key values of a row (for keyset cursors).
+// PKValues extracts the primary-key values of a row (for edits).
 func PKValues(cols []Column, row []Value) []Value {
 	var out []Value
 	for i, c := range cols {
 		if c.PK {
 			out = append(out, row[i])
 		}
+	}
+	return out
+}
+
+// KeyValues extracts the keyset cursor for row under r's ordering.
+func KeyValues(r PageRequest, row []Value) []Value {
+	key, _ := KeyColumns(r)
+	idx := map[string]int{}
+	for i, c := range r.Columns {
+		idx[c.Name] = i
+	}
+	out := make([]Value, len(key))
+	for i, k := range key {
+		out[i] = row[idx[k]]
 	}
 	return out
 }
@@ -114,12 +180,13 @@ func (s *Session) FetchPage(ctx context.Context, r PageRequest) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	p := Page{Took: time.Since(start), Keyset: len(PrimaryKey(r.Columns)) > 0}
+	_, keyset := KeyColumns(r)
+	p := Page{Took: time.Since(start), Keyset: keyset}
 	if len(vals) > r.Limit {
 		p.HasMore = true
 		vals = vals[:r.Limit]
 	}
-	if p.Keyset && r.descending() {
+	if p.Keyset && r.backwards() {
 		for i, j := 0, len(vals)-1; i < j; i, j = i+1, j-1 {
 			vals[i], vals[j] = vals[j], vals[i]
 		}

@@ -135,6 +135,82 @@ func TestPaging(t *testing.T) {
 	}
 }
 
+func TestPagingSortAndFilter(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		cols, _ := sess.Columns(ctx, "fixture", "users")
+		base := PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 37,
+			Where: "id > 10 -- comment must not eat the ORDER BY", Sort: "email", Desc: true}
+
+		var want []string
+		r, err := sess.Run(ctx, "SELECT id FROM fixture.users WHERE id > 10 ORDER BY email DESC, id DESC")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range r.Rows {
+			want = append(want, string(row[0].Raw))
+		}
+
+		// Forward from the first page.
+		var got []string
+		req := base
+		for {
+			p, err := sess.FetchPage(ctx, req)
+			if err != nil {
+				t.Fatalf("%s: %v", s.name, err)
+			}
+			if !p.Keyset {
+				t.Fatal("email is NOT NULL: keyset expected")
+			}
+			for _, row := range p.Rows {
+				got = append(got, string(row[0].Raw))
+			}
+			if !p.HasMore {
+				break
+			}
+			req.After = KeyValues(req, p.Rows[len(p.Rows)-1])
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s forward: got %d rows, want %d", s.name, len(got), len(want))
+		}
+
+		// Backward from the last page.
+		got = nil
+		req = base
+		req.Last = true
+		for {
+			p, err := sess.FetchPage(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var page []string
+			for _, row := range p.Rows {
+				page = append(page, string(row[0].Raw))
+			}
+			got = append(page, got...)
+			if !p.HasMore {
+				break
+			}
+			req = base
+			req.Before = KeyValues(req, p.Rows[0])
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s backward: got %d rows, want %d", s.name, len(got), len(want))
+		}
+
+		// Nullable sort column: offset paging, NULLs first.
+		p, err := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 5, Sort: "name"})
+		if err != nil || p.Keyset || !p.Rows[0][2].Null {
+			t.Errorf("%s nullable sort: %v keyset=%v", s.name, err, p.Keyset)
+		}
+		// A bad filter is a normal error.
+		if _, err := sess.FetchPage(ctx, PageRequest{DB: "fixture", Table: "users", Columns: cols, Limit: 5, Where: "nope = 1"}); err == nil {
+			t.Errorf("%s: bad filter should error", s.name)
+		}
+	}
+}
+
 func contains(xs []string, s string) bool {
 	for _, x := range xs {
 		if x == s {

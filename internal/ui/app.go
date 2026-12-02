@@ -47,6 +47,7 @@ const (
 	modalRecord
 	modalCommand
 	modalSaveName
+	modalFilter
 	modalConfirmSQL
 	modalConfirmDelete
 	modalLog
@@ -601,7 +602,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) usesInput() bool {
 	switch m.modal {
-	case modalCommand, modalSaveName, modalCellEdit:
+	case modalCommand, modalSaveName, modalCellEdit, modalFilter:
 		return true
 	case modalCommit:
 		return m.confirmTarget() != ""
@@ -843,6 +844,9 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if a == "copy" {
 			return m.openMenu("Copy", m.copyItems()), nil
 		}
+	}
+	if m.focus == panelMain && m.mainTab == mainData && (a == "filter_rows" || a == "sort") {
+		return m.filterSortAction(a)
 	}
 	if m.focus == panelMain {
 		g := m.activeGrid()
@@ -1258,6 +1262,20 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.input, cmd = m.input.Update(k)
 			return m, cmd
 		}
+	case modalFilter:
+		switch key {
+		case "esc":
+			m.modal = modalNone
+			m.input.Blur()
+		case "enter":
+			m.modal = modalNone
+			m.input.Blur()
+			return m.applyFilter(strings.TrimSpace(m.input.Value()))
+		default:
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(k)
+			return m, cmd
+		}
 	case modalConfirmSQL:
 		c := m.confirm
 		if c == nil {
@@ -1471,7 +1489,7 @@ func (m Model) footerLine() string {
 		case m.mainTab == mainProcesses:
 			hints = []hint{{"delete_row", "kill"}, {"record", "full query"}, {"refresh", "refresh"}, {"back", "back"}}
 		default:
-			hints = []hint{{"edit_cell", "edit"}, {"new_row", "new row"}, {"delete_row", "delete"}, {"copy", "copy"}, {"menu", "menu"}}
+			hints = []hint{{"filter_rows", "filter"}, {"sort", "sort"}, {"edit_cell", "edit"}, {"new_row", "new row"}, {"delete_row", "delete"}, {"copy", "copy"}, {"menu", "menu"}}
 			if n := m.grid.pending(); n > 0 {
 				hints = append([]hint{{"commit", fmt.Sprintf("commit %d", n)}, {"undo_change", "undo"}, {"discard", "discard"}}, hints...)
 			}
@@ -1719,6 +1737,9 @@ func (m Model) overlay(screen string) string {
 	case modalCommand:
 		title = "Run SQL"
 		lines = []string{m.input.View(), "", m.st.Muted.Render("enter run · esc cancel")}
+	case modalFilter:
+		title = "Filter " + m.grid.table
+		lines = []string{m.input.View(), "", m.st.Muted.Render("a WHERE condition · enter apply (empty clears) · esc cancel")}
 	case modalSaveName:
 		title = "Save query"
 		lines = []string{m.input.View(), "", m.st.Muted.Render("saved as .sql under ~/.config/omasql/queries/" + m.connID())}

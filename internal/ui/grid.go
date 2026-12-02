@@ -51,6 +51,10 @@ type grid struct {
 	truncated bool
 	message   string // shown instead of rows (e.g. "3 rows affected")
 
+	where    string // filter bar condition
+	sortCol  string
+	sortDesc bool
+
 	kind     string // "table" | "view"
 	lastReq  db.PageRequest
 	lastKind pageKind
@@ -82,18 +86,23 @@ func (g *grid) setMessage(msg string) {
 }
 
 func (g *grid) reset(database, table string, approx int64) {
+	same := g.db == database && g.table == table
+	where, sortCol, sortDesc := g.where, g.sortCol, g.sortDesc
 	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit, rangeAnchor: -1}
+	if same { // a refresh keeps the filter and sort
+		g.where, g.sortCol, g.sortDesc = where, sortCol, sortDesc
+	}
 	if g.limit == 0 {
 		g.limit = 200
 	}
 }
 
 func (g *grid) request(k pageKind) (db.PageRequest, bool) {
-	r := db.PageRequest{DB: g.db, Table: g.table, Columns: g.cols, Limit: g.limit}
+	r := db.PageRequest{DB: g.db, Table: g.table, Columns: g.cols, Limit: g.limit, Where: g.where, Sort: g.sortCol, Desc: g.sortDesc}
 	if g.cols == nil || g.static {
 		return r, false
 	}
-	pk := len(db.PrimaryKey(g.cols)) > 0
+	_, pk := db.KeyColumns(r)
 	switch k {
 	case pageFirst:
 	case pageNext:
@@ -101,7 +110,7 @@ func (g *grid) request(k pageKind) (db.PageRequest, bool) {
 			return r, false
 		}
 		if pk {
-			r.After = db.PKValues(g.cols, g.rows[len(g.rows)-1])
+			r.After = db.KeyValues(r, g.rows[len(g.rows)-1])
 		} else {
 			r.Offset = g.offset + g.limit
 		}
@@ -110,7 +119,7 @@ func (g *grid) request(k pageKind) (db.PageRequest, bool) {
 			return r, false
 		}
 		if pk {
-			r.Before = db.PKValues(g.cols, g.rows[0])
+			r.Before = db.KeyValues(r, g.rows[0])
 		} else {
 			r.Offset = max(0, g.offset-g.limit)
 		}
@@ -178,6 +187,9 @@ func (g *grid) computeWidths() {
 	for i, c := range g.cols {
 		hw := lipgloss.Width(c.Name)
 		if c.PK {
+			hw += 2
+		}
+		if c.Name == g.sortCol {
 			hw += 2
 		}
 		ws := make([]int, 0, len(g.rows))
@@ -276,7 +288,9 @@ func (g *grid) status(st theme.Styles) string {
 	} else {
 		parts = append(parts, fmt.Sprintf("last %d rows", len(g.rows)))
 	}
-	if g.approxRows > 0 {
+	if g.where != "" {
+		parts = append(parts, lipgloss.NewStyle().Foreground(st.P.Accent).Render("filter: "+cut(oneLine(g.where), 40)))
+	} else if g.approxRows > 0 {
 		parts = append(parts, "~"+humanRows(g.approxRows)+" total")
 	}
 	parts = append(parts, fmt.Sprintf("%dms", g.took.Milliseconds()))
@@ -297,7 +311,11 @@ func (g *grid) status(st theme.Styles) string {
 		parts = append(parts, fmt.Sprintf("%d selected", sel))
 	}
 	if !g.keyset && len(g.cols) > 0 {
-		parts = append(parts, st.Error.Render("unordered (no primary key)"))
+		if g.sortCol != "" {
+			parts = append(parts, st.Muted.Render("offset paging"))
+		} else {
+			parts = append(parts, st.Error.Render("unordered (no primary key)"))
+		}
 	}
 	return " " + strings.Join(parts, st.Muted.Render(" · "))
 }
@@ -368,6 +386,9 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 		if g.cols[i].PK {
 			name = "◆ " + name
 			s = st.HeaderPK
+		}
+		if g.cols[i].Name == g.sortCol {
+			name += map[bool]string{false: " ▲", true: " ▼"}[g.sortDesc]
 		}
 		hdr.WriteString(" " + s.Render(fit(name, g.widths[i])))
 	}

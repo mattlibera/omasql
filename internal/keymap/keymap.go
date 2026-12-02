@@ -106,6 +106,8 @@ func Defaults() Keymap {
 			b("page_first", "first page", "<"),
 			b("page_last", "last page", ">"),
 			b("record", "view record", "enter"),
+			b("filter_rows", "filter rows (WHERE)", "f"),
+			b("sort", "sort by column (asc → desc → off)", "s"),
 			b("switch_pane", "results / editor", "tab"),
 			b("edit_cell", "edit cell", "i"),
 			b("edit_cell_external", "edit cell in $EDITOR", "e"),

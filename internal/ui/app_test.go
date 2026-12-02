@@ -28,6 +28,7 @@ type fakeSession struct {
 	applied   []db.Statement
 	procCalls int
 	killed    []string
+	reqs      []db.PageRequest
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -110,6 +111,7 @@ func (f *fakeSession) Columns(context.Context, string, string) ([]db.Column, err
 
 // FetchPage simulates keyset paging over ids 1..f.rows.
 func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, error) {
+	f.reqs = append(f.reqs, r)
 	lo, hi, desc := 1, f.rows, false
 	if r.After != nil {
 		fmt.Sscan(string(r.After[0].Raw), &lo)
@@ -1027,5 +1029,63 @@ func TestNoNotifyWhenFocusedOrFast(t *testing.T) {
 	runOneLiner(notifyDriver(t, nf5, time.Nanosecond), "select 1")
 	if len(nf5.sent) != 1 {
 		t.Fatal("hyprland fallback should notify")
+	}
+}
+
+func TestFilterAndSort(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space") // local, open users
+	last := func() db.PageRequest { return be.sess.reqs[len(be.sess.reqs)-1] }
+
+	// f prefills from the cell under the cursor.
+	d.keys("j", "f")
+	if d.m.modal != modalFilter || d.m.input.Value() != "`id` = '2'" {
+		t.Fatalf("prefill %q", d.m.input.Value())
+	}
+	d.keys("esc")
+	if d.m.modal != modalNone || last().Where != "" {
+		t.Fatal("esc should cancel")
+	}
+	d.keys("f")
+	d.m.input.SetValue("")
+	d.typeText("name like 'user 1%'")
+	d.keys("enter")
+	if last().Where != "name like 'user 1%'" || !strings.Contains(d.view(), "filter: name like") {
+		t.Fatalf("where %q\n%s", last().Where, d.view())
+	}
+	// A refresh keeps it; f again shows it for editing; empty clears.
+	d.keys("R")
+	if last().Where == "" {
+		t.Fatal("refresh dropped the filter")
+	}
+	d.keys("f")
+	if d.m.input.Value() != "name like 'user 1%'" {
+		t.Fatal(d.m.input.Value())
+	}
+	d.m.input.SetValue("")
+	d.keys("enter")
+	if last().Where != "" {
+		t.Fatal("empty should clear")
+	}
+
+	// s cycles asc → desc → off on the current column.
+	d.keys("l", "s")
+	if last().Sort != "name" || last().Desc || !strings.Contains(d.view(), "name ▲") {
+		t.Fatalf("%+v", last())
+	}
+	d.keys("s")
+	if !last().Desc || !strings.Contains(d.view(), "name ▼") {
+		t.Fatalf("%+v", last())
+	}
+	d.keys("s")
+	if last().Sort != "" {
+		t.Fatalf("%+v", last())
+	}
+
+	// Blocked while edits are staged.
+	d.keys("ctrl+n", "s")
+	if last().Sort != "" || !strings.Contains(d.view(), "staged") {
+		t.Fatal("sort should be blocked with staged edits")
 	}
 }
