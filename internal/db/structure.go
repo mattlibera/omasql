@@ -19,6 +19,7 @@ type ColumnInfo struct {
 
 type Index struct {
 	Name    string
+	Primary bool
 	Unique  bool
 	Type    string
 	Columns []string
@@ -48,6 +49,9 @@ type Structure struct {
 // Structure loads columns, indexes, foreign keys, triggers and the CREATE
 // statement for a table or view.
 func (s *Session) Structure(ctx context.Context, db, table string) (*Structure, error) {
+	if s.isPG() {
+		return s.pgStructure(ctx, db, table)
+	}
 	st := &Structure{}
 
 	rows, err := s.query(ctx, `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT
@@ -88,7 +92,7 @@ func (s *Session) Structure(ctx context.Context, db, table string) (*Structure, 
 		}
 		in, ok := idx[name]
 		if !ok {
-			in = &Index{Name: name, Unique: nonUnique == 0, Type: typ}
+			in = &Index{Name: name, Primary: name == "PRIMARY", Unique: nonUnique == 0, Type: typ}
 			idx[name] = in
 			order = append(order, name)
 		}

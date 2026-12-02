@@ -672,6 +672,7 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		m.q.cancel()
 	}
 	m.q = queryState{ed: newEditor(""), runSeq: m.q.runSeq + 1}
+	m.q.ed.identQuote = rune(m.dialect().QuoteIdent("")[0])
 	m.schema.tables, m.schema.columns = nil, map[string][]string{}
 	m.pl = processState{seq: m.pl.seq + 1}
 	m.sv = structureState{seq: m.sv.seq + 1}

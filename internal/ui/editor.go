@@ -16,18 +16,19 @@ import (
 // covers the motions and operators people reach for constantly; anything
 // beyond that is one keypress away in real $EDITOR.
 type vimEditor struct {
-	lines   [][]rune
-	row     int
-	col     int
-	insert  bool
-	pending string // operator/prefix awaiting its second key: d y c g
-	reg     []string
-	regLine bool // register holds whole lines
-	undo    []edSnap
-	redo    []edSnap
-	top     int
-	left    int
-	dirty   bool
+	identQuote rune // ` (MySQL, the default) or " (Postgres)
+	lines      [][]rune
+	row        int
+	col        int
+	insert     bool
+	pending    string // operator/prefix awaiting its second key: d y c g
+	reg        []string
+	regLine    bool // register holds whole lines
+	undo       []edSnap
+	redo       []edSnap
+	top        int
+	left       int
+	dirty      bool
 
 	visual     int // visualNone | visualChar | visualLine
 	vrow, vcol int // visual anchor
@@ -44,6 +45,14 @@ type vimEditor struct {
 type edSnap struct {
 	text     string
 	row, col int
+}
+
+// quote is the identifier quote for highlighting.
+func (e *vimEditor) quote() rune {
+	if e.identQuote == 0 {
+		return '`'
+	}
+	return e.identQuote
 }
 
 func newEditor(text string) vimEditor {
@@ -612,7 +621,7 @@ func (e *vimEditor) render(st theme.Styles, w, h int, focused bool) []string {
 			cursor = e.col
 		}
 		s0, s1 := e.selectionCols(i)
-		out = append(out, num+" "+highlightLine(st, e.lines[i], e.left, tw, cursor, e.insert, s0, s1))
+		out = append(out, num+" "+highlightLine(st, e.lines[i], e.left, tw, cursor, e.insert, s0, s1, e.quote()))
 	}
 	for len(out) < h {
 		out = append(out, st.Muted.Render(strings.Repeat(" ", gutter-1)+"~"))
@@ -640,7 +649,8 @@ func init() {
 // highlightLine renders runes [left, left+w) of a line with simple SQL
 // highlighting, marking the cursor cell. Multi-line strings and block
 // comments are highlighted per line only.
-func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool, sel0, sel1 int) string {
+// highlightLine styles one line; identQuote is ` for MySQL, " for Postgres.
+func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool, sel0, sel1 int, identQuote rune) string {
 	kw := lipgloss.NewStyle().Foreground(st.P.Magenta).Bold(true)
 	str := lipgloss.NewStyle().Foreground(st.P.Green)
 	num := lipgloss.NewStyle().Foreground(st.P.Orange)
@@ -669,7 +679,7 @@ func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool, 
 				styles[k] = com
 			}
 			i = j
-		case r == '\'' || r == '"':
+		case r == '\'' || (r == '"' && identQuote != '"'):
 			j := i + 1
 			for j < len(l) && l[j] != r {
 				if l[j] == '\\' {
@@ -682,9 +692,9 @@ func highlightLine(st theme.Styles, l []rune, left, w, cursor int, insert bool, 
 				styles[k] = str
 			}
 			i = j
-		case r == '`':
+		case r == identQuote:
 			j := i + 1
-			for j < len(l) && l[j] != '`' {
+			for j < len(l) && l[j] != identQuote {
 				j++
 			}
 			i = min(j+1, len(l))

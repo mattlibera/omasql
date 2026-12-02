@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSplitStatements(t *testing.T) {
 	src := "select 1;\n-- a; comment\nselect 'a;b', `c;d`, \"e;\"\"f\";\n/* x; */ update t set a=1 where id=2;\n\n  ;"
@@ -45,5 +48,24 @@ func TestClassify(t *testing.T) {
 		if got, why := Classify(sql); got != want {
 			t.Errorf("%q: got %v (%s) want %v", sql, got, why, want)
 		}
+	}
+}
+
+func TestSplitPostgres(t *testing.T) {
+	src := `CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$;
+SELECT 'C:\' AS path; SELECT E'it\'s;' AS e;
+SELECT $tag$ ; $$ ; $tag$; SELECT $1::int; SELECT 5 # 3; -- tail ; comment
+SELECT "a;b" FROM t`
+	var got []string
+	for _, s := range Split(Postgres, src) {
+		got = append(got, s.Text)
+	}
+	if len(got) != 7 || !strings.HasSuffix(got[0], "END $$") || got[1] != `SELECT 'C:\' AS path` ||
+		got[2] != `SELECT E'it\'s;' AS e` || got[3] != `SELECT $tag$ ; $$ ; $tag$` || got[5] != "SELECT 5 # 3" {
+		t.Fatalf("%d %q", len(got), got)
+	}
+	// The same buffer split as MySQL treats # as a comment.
+	if n := len(SplitStatements("SELECT 1 # ; not a statement\n")); n != 1 {
+		t.Fatal(n)
 	}
 }

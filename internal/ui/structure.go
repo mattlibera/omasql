@@ -166,7 +166,7 @@ func (m Model) structureLines(w, h int) []string {
 		for _, in := range s.Indexes {
 			kind := "INDEX"
 			switch {
-			case in.Name == "PRIMARY":
+			case in.Primary:
 				kind = "PRIMARY"
 			case in.Unique:
 				kind = "UNIQUE"
@@ -200,7 +200,7 @@ func (m Model) structureLines(w, h int) []string {
 		}
 		out = append(out, "", head(title+m.st.Muted.Render("  ("+m.km.Key("grid", "copy")+" copies it)")))
 		for _, l := range strings.Split(s.CreateSQL, "\n") {
-			out = append(out, " "+highlightLine(m.st, []rune(l), 0, max(1, w-1), -1, false, -1, -1))
+			out = append(out, " "+highlightLine(m.st, []rune(l), 0, max(1, w-1), -1, false, -1, -1, rune(m.dialect().QuoteIdent("")[0])))
 		}
 	}
 

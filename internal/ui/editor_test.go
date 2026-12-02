@@ -128,7 +128,7 @@ func TestEditorNonEditorKeysFallThrough(t *testing.T) {
 
 func TestHighlightWidth(t *testing.T) {
 	st := theme.NewStyles(theme.ANSI())
-	got := highlightLine(st, []rune("select '山田' -- note"), 0, 30, 3, false, 0, 4)
+	got := highlightLine(st, []rune("select '山田' -- note"), 0, 30, 3, false, 0, 4, '`')
 	if w := ansi.StringWidth(got); w != 30 {
 		t.Fatalf("width %d", w)
 	}

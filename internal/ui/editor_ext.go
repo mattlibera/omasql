@@ -209,10 +209,10 @@ func (e *vimEditor) wordBeforeCursor() (qual, prefix string, start int) {
 	prefix = string(l[start:e.col])
 	if start > 0 && l[start-1] == '.' {
 		q := start - 1
-		for q > 0 && (isWord(l[q-1]) || l[q-1] == '`') {
+		for q > 0 && (isWord(l[q-1]) || l[q-1] == '`' || l[q-1] == '"') {
 			q--
 		}
-		qual = strings.Trim(string(l[q:start-1]), "`")
+		qual = strings.Trim(string(l[q:start-1]), "`\"")
 	}
 	return
 }

@@ -143,6 +143,7 @@ func (m *Model) applyLists(msg listsMsg) {
 func (m *Model) openQuery(text, name, path string) {
 	m.q.ed = newEditor(text)
 	m.q.ed.schema = m.schema
+	m.q.ed.identQuote = rune(m.dialect().QuoteIdent("")[0])
 	m.q.name, m.q.path, m.q.status = name, path, ""
 	m.q.focusResults = false
 	m.mainTab = mainQuery
@@ -175,7 +176,7 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 	stmts := []string{sql}
 	if all {
 		stmts = nil
-		for _, s := range db.SplitStatements(sql) {
+		for _, s := range db.Split(m.dialect(), sql) {
 			stmts = append(stmts, s.Text)
 		}
 	}
@@ -281,7 +282,7 @@ func (m *Model) showResult(i int) {
 }
 
 func (m Model) runUnderCursor() (Model, tea.Cmd) {
-	st, ok := db.StatementAt(m.q.ed.Text(), m.q.ed.Offset())
+	st, ok := db.StatementAtFor(m.dialect(), m.q.ed.Text(), m.q.ed.Offset())
 	if !ok {
 		return m, nil
 	}
@@ -403,7 +404,7 @@ func (m Model) queryAction(a string) (tea.Model, tea.Cmd) {
 	case "run_all":
 		return m.startRun(m.q.ed.Text(), true)
 	case "explain":
-		st, ok := db.StatementAt(m.q.ed.Text(), m.q.ed.Offset())
+		st, ok := db.StatementAtFor(m.dialect(), m.q.ed.Text(), m.q.ed.Offset())
 		if !ok {
 			return m, nil
 		}

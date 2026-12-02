@@ -121,7 +121,7 @@ func cancelErr(err error, mu *sync.Mutex, killed *bool) error {
 // It returns one result per statement that ran (plus the failing one).
 func (s *Session) RunAll(ctx context.Context, src string) ([]Result, error) {
 	var out []Result
-	for i, st := range SplitStatements(src) {
+	for i, st := range Split(s.info.DialectOf(), src) {
 		r, err := s.Run(ctx, st.Text)
 		if err != nil {
 			return out, fmt.Errorf("statement %d: %w", i+1, err)

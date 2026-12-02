@@ -136,9 +136,13 @@ func (m Model) killMenu() Model {
 	if info != "" && info != "NULL" {
 		title += ": " + info
 	}
+	stop, drop := fmt.Sprintf("KILL QUERY %d", id), fmt.Sprintf("KILL %d", id)
+	if m.dialect() == db.Postgres {
+		stop, drop = fmt.Sprintf("pg_cancel_backend(%d)", id), fmt.Sprintf("pg_terminate_backend(%d)", id)
+	}
 	return m.openMenu(title, []menuItem{
-		{key: "q", label: fmt.Sprintf("KILL QUERY %d — stop the running statement", id), act: kill(false)},
-		{key: "c", label: fmt.Sprintf("KILL %d — drop the whole connection", id), act: kill(true)},
+		{key: "q", label: stop + " — stop the running statement", act: kill(false)},
+		{key: "c", label: drop + " — drop the whole connection", act: kill(true)},
 	})
 }
 

@@ -271,3 +271,48 @@ func TestPGProcessesAndKill(t *testing.T) {
 		t.Fatal("kill didn't stop the query")
 	}
 }
+
+func TestPGStructure(t *testing.T) {
+	ctx := context.Background()
+	s := openPGTest(t, "local")
+	st, err := s.Structure(ctx, "public", "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for _, c := range st.Columns {
+		keys[c.Name] = c.Key
+	}
+	if keys["id"] != "PRI" || keys["code"] != "UNI" || keys["user_id"] != "MUL" {
+		t.Errorf("keys: %v", keys)
+	}
+	if len(st.Indexes) != 3 || !st.Indexes[0].Primary || st.Indexes[0].Type != "BTREE" {
+		t.Errorf("indexes: %+v", st.Indexes)
+	}
+	if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].OnDelete != "CASCADE" {
+		t.Errorf("fks: %+v", st.ForeignKeys)
+	}
+	if len(st.Triggers) != 1 || st.Triggers[0].Timing != "BEFORE" || st.Triggers[0].Event != "INSERT" {
+		t.Errorf("triggers: %+v", st.Triggers)
+	}
+	for _, want := range []string{`CREATE TABLE "public"."orders"`, `"total" numeric(10,2) NOT NULL DEFAULT 0`,
+		"PRIMARY KEY (id)", "REFERENCES users(id) ON DELETE CASCADE", "CREATE INDEX orders_user_idx", "CREATE TRIGGER orders_bi",
+		`COMMENT ON COLUMN "public"."orders"."code" IS 'external order code'`} {
+		if !strings.Contains(st.CreateSQL, want) {
+			t.Errorf("CREATE missing %q:\n%s", want, st.CreateSQL)
+		}
+	}
+	// Run the generated DDL into a scratch schema: it must be valid.
+	s.Run(ctx, "DROP SCHEMA IF EXISTS ddl_check CASCADE")
+	s.Run(ctx, "CREATE SCHEMA ddl_check")
+	defer s.Run(ctx, "DROP SCHEMA ddl_check CASCADE")
+	us, _ := s.Structure(ctx, "public", "users")
+	ddl := strings.ReplaceAll(us.CreateSQL, `"public".`, `"ddl_check".`)
+	if _, err := s.RunAll(ctx, ddl); err != nil {
+		t.Errorf("generated DDL doesn't run: %v\n%s", err, ddl)
+	}
+	v, err := s.Structure(ctx, "public", "active_users")
+	if err != nil || !v.IsView || !strings.HasPrefix(v.CreateSQL, `CREATE VIEW "public"."active_users" AS`) {
+		t.Errorf("view: %v %s", err, v.CreateSQL)
+	}
+}

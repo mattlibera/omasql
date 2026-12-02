@@ -11,9 +11,15 @@ type Stmt struct {
 	Start, End int
 }
 
-// SplitStatements splits SQL on semicolons outside quotes and comments.
+// SplitStatements splits MySQL on semicolons outside quotes and comments.
 // Empty statements are dropped.
-func SplitStatements(src string) []Stmt {
+func SplitStatements(src string) []Stmt { return Split(MySQL, src) }
+
+// Split splits src into statements using d's quoting rules: MySQL has
+// backticks, # comments and backslash escapes; Postgres has $tag$ dollar
+// quoting and backslashes only in E” strings.
+func Split(d Dialect, src string) []Stmt {
+	pg := d == Postgres
 	var out []Stmt
 	start := 0
 	emit := func(end int) {
@@ -23,9 +29,22 @@ func SplitStatements(src string) []Stmt {
 	}
 	for i := 0; i < len(src); i++ {
 		switch c := src[i]; {
-		case c == '\'' || c == '"' || c == '`':
-			i = skipQuoted(src, i, c)
-		case c == '#' || (c == '-' && strings.HasPrefix(src[i:], "-- ")) || (c == '-' && strings.HasPrefix(src[i:], "--\n")):
+		case c == '\'':
+			escapes := !pg || (i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i < 2 || !isIdentByte(src[i-2])))
+			i = skipQuoted(src, i, c, escapes)
+		case c == '"':
+			i = skipQuoted(src, i, c, !pg)
+		case c == '`' && !pg:
+			i = skipQuoted(src, i, c, false)
+		case c == '$' && pg:
+			if tag, ok := dollarTag(src, i); ok {
+				if j := strings.Index(src[i+len(tag):], tag); j >= 0 {
+					i += len(tag) + j + len(tag) - 1
+				} else {
+					i = len(src)
+				}
+			}
+		case (c == '#' && !pg) || (c == '-' && strings.HasPrefix(src[i:], "--") && (pg || strings.HasPrefix(src[i:], "-- ") || strings.HasPrefix(src[i:], "--\n"))):
 			if j := strings.IndexByte(src[i:], '\n'); j >= 0 {
 				i += j
 			} else {
@@ -46,11 +65,34 @@ func SplitStatements(src string) []Stmt {
 	return out
 }
 
-func skipQuoted(src string, i int, q byte) int {
+func isIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+}
+
+// dollarTag reads a Postgres dollar-quote opener ($$ or $tag$) at i.
+func dollarTag(src string, i int) (string, bool) {
+	if i > 0 && isIdentByte(src[i-1]) {
+		return "", false // part of an identifier or a $1 parameter
+	}
+	j := i + 1
+	for j < len(src) && src[j] != '$' {
+		c := src[j]
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 || (j > i+1 && c >= '0' && c <= '9')) {
+			return "", false
+		}
+		j++
+	}
+	if j >= len(src) {
+		return "", false
+	}
+	return src[i : j+1], true
+}
+
+func skipQuoted(src string, i int, q byte, escapes bool) int {
 	for j := i + 1; j < len(src); j++ {
 		switch src[j] {
 		case '\\':
-			if q != '`' {
+			if escapes {
 				j++
 			}
 		case q:
@@ -92,8 +134,11 @@ func stripLeadingComments(s string) string {
 
 // StatementAt returns the statement containing byte offset off. When off is
 // between statements, the nearest preceding statement wins.
-func StatementAt(src string, off int) (Stmt, bool) {
-	stmts := SplitStatements(src)
+func StatementAt(src string, off int) (Stmt, bool) { return StatementAtFor(MySQL, src, off) }
+
+// StatementAtFor is StatementAt with d's quoting rules.
+func StatementAtFor(d Dialect, src string, off int) (Stmt, bool) {
+	stmts := Split(d, src)
 	if len(stmts) == 0 {
 		return Stmt{}, false
 	}
@@ -132,7 +177,7 @@ func words(s string) []string {
 		switch {
 		case c == '\'' || c == '"' || c == '`':
 			flush()
-			i = skipQuoted(s, i, c)
+			i = skipQuoted(s, i, c, c != '`')
 		case c == '#' || (c == '-' && strings.HasPrefix(s[i:], "--")):
 			flush()
 			if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
