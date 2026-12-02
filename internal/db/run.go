@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,7 +33,7 @@ type Result struct {
 // KILL QUERY for that connection so the server stops work too.
 func (s *Session) Run(ctx context.Context, stmt string) (Result, error) {
 	start := time.Now()
-	res, err := s.run(ctx, stmt, nil)
+	res, err := s.run(ctx, stmt, nil, true)
 	res.SQL, res.Took = stmt, time.Since(start)
 	s.log.add(stmt, res.Took, err)
 	return res, err
@@ -48,13 +50,64 @@ type RowSink interface {
 // was a result set).
 func (s *Session) Stream(ctx context.Context, stmt string, sink RowSink) (Result, error) {
 	start := time.Now()
-	res, err := s.run(ctx, stmt, sink)
+	res, err := s.run(ctx, stmt, sink, false)
 	res.SQL, res.Took = stmt, time.Since(start)
 	s.log.add(stmt, res.Took, err)
 	return res, err
 }
 
-func (s *Session) run(ctx context.Context, stmt string, sink RowSink) (Result, error) {
+// ErrMultipleStatements: Run and Stream take one statement. Postgres would
+// otherwise execute every statement in the string while only the first
+// was checked for confirmation.
+var ErrMultipleStatements = errors.New("one statement at a time (run all to run several)")
+
+// conn returns the connection for a statement and its server-side id: the
+// pinned editor connection, or a pooled one. release must be called.
+func (s *Session) conn(ctx context.Context, pin bool) (c *sql.Conn, id int64, release func(err error), err error) {
+	idSQL := "SELECT CONNECTION_ID()"
+	if s.isPG() {
+		idSQL = "SELECT pg_backend_pid()"
+	}
+	if !pin {
+		if c, err = s.db.Conn(ctx); err != nil {
+			return nil, 0, nil, err
+		}
+		if err = c.QueryRowContext(ctx, idSQL).Scan(&id); err != nil {
+			c.Close()
+			return nil, 0, nil, err
+		}
+		return c, id, func(error) { c.Close() }, nil
+	}
+	s.pinMu.Lock()
+	if s.pinned == nil {
+		pc, err := s.db.Conn(ctx)
+		if err != nil {
+			s.pinMu.Unlock()
+			return nil, 0, nil, err
+		}
+		if err := pc.QueryRowContext(ctx, idSQL).Scan(&s.pinnedID); err != nil {
+			pc.Close()
+			s.pinMu.Unlock()
+			return nil, 0, nil, err
+		}
+		s.pinned = pc
+	}
+	c, id = s.pinned, s.pinnedID
+	return c, id, func(err error) {
+		// A broken connection is replaced next time (any open transaction
+		// is gone with it, as in any client).
+		if err != nil && (errors.Is(err, driver.ErrBadConn) || errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, sql.ErrConnDone)) {
+			s.pinned.Close()
+			s.pinned = nil
+		}
+		s.pinMu.Unlock()
+	}, nil
+}
+
+func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) (res Result, err error) {
+	if len(Split(s.info.DialectOf(), stmt)) > 1 {
+		return Result{}, ErrMultipleStatements
+	}
 	// A sink that fails (e.g. a closed pipe) stops the query server-side
 	// too, instead of draining the rest of the result.
 	ctx, stopQuery := context.WithCancel(ctx)
@@ -71,18 +124,14 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink) (Result, e
 			return nil
 		}}
 	}
-	conn, err := s.db.Conn(ctx)
+	conn, id, release, err := s.conn(ctx, pin)
 	if err != nil {
 		return Result{}, err
 	}
-	defer conn.Close()
-	var id int64
-	idSQL, killSQL := "SELECT CONNECTION_ID()", "KILL QUERY %d"
+	defer func() { release(err) }()
+	killSQL := "KILL QUERY %d"
 	if s.isPG() {
-		idSQL, killSQL = "SELECT pg_backend_pid()", "SELECT pg_cancel_backend(%d)"
-	}
-	if err := conn.QueryRowContext(ctx, idSQL).Scan(&id); err != nil {
-		return Result{}, err
+		killSQL = "SELECT pg_cancel_backend(%d)"
 	}
 	if use := s.useSQL(); use != "" {
 		if _, err := conn.ExecContext(ctx, use); err != nil {
@@ -111,7 +160,6 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink) (Result, e
 	// The statement itself runs without ctx: cancellation goes through KILL
 	// so the connection stays usable and the server actually stops.
 	bg := context.Background()
-	var res Result
 	if returnsRows(stmt) {
 		rows, err := conn.QueryContext(bg, stmt)
 		if err == nil {
@@ -164,6 +212,9 @@ func cancelErr(err error, mu *sync.Mutex, killed *bool) error {
 func (s *Session) RunAll(ctx context.Context, src string) ([]Result, error) {
 	var out []Result
 	for i, st := range Split(s.info.DialectOf(), src) {
+		if ctx.Err() != nil {
+			return out, ErrCancelled // cancelled between statements
+		}
 		r, err := s.Run(ctx, st.Text)
 		if err != nil {
 			return out, fmt.Errorf("statement %d: %w", i+1, err)

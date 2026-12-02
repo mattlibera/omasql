@@ -40,3 +40,14 @@ func TestBuildChanges(t *testing.T) {
 		t.Error("no-PK table must be refused")
 	}
 }
+
+func TestInsertAllDefaults(t *testing.T) {
+	cols := []Column{{Name: "id", PK: true}}
+	ch := []RowChange{{Kind: ChangeInsert, Set: map[int]Value{0: {Default: true}}}}
+	for d, want := range map[Dialect]string{Postgres: `INSERT INTO "s"."t" DEFAULT VALUES`, MySQL: "INSERT INTO `s`.`t` () VALUES ()"} {
+		st, err := BuildChanges(d, "s", "t", cols, ch)
+		if err != nil || st[0].SQL != want {
+			t.Fatalf("%v %v", st, err)
+		}
+	}
+}

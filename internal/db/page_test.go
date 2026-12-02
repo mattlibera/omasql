@@ -70,3 +70,15 @@ func TestKeyValues(t *testing.T) {
 		t.Fatal("no pk: no keyset")
 	}
 }
+
+func TestKeysetUnsafeTypes(t *testing.T) {
+	cols := []Column{{Name: "id", Type: "int", PK: true}, {Name: "f", Type: "float"}, {Name: "e", Type: "enum('z','a')"}, {Name: "n", Type: "decimal(10,2)"}}
+	for sort, want := range map[string]bool{"": true, "f": false, "e": false, "n": true} {
+		if _, ks := KeyColumns(PageRequest{Columns: cols, Sort: sort}); ks != want {
+			t.Errorf("sort %q: keyset %v", sort, ks)
+		}
+	}
+	if _, ks := KeyColumns(PageRequest{Columns: []Column{{Name: "f", Type: "double", PK: true}}}); ks {
+		t.Error("float PK")
+	}
+}

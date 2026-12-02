@@ -151,6 +151,13 @@ type Session struct {
 
 	mu  sync.Mutex
 	use string // database (schema on Postgres) for unqualified names in Run
+
+	// The editor's statements (Run, RunAll) share one connection, so a
+	// BEGIN … COMMIT typed there behaves like a session in any other
+	// client instead of leaking an open transaction into the pool.
+	pinMu    sync.Mutex
+	pinned   *sql.Conn
+	pinnedID int64
 }
 
 // Use sets the database (the schema, on Postgres) that statements run with
@@ -267,7 +274,20 @@ func (s *Session) WithReadOnly(ctx context.Context, ro bool) (*Session, error) {
 }
 
 // Release closes the pool but not the transport.
-func (s *Session) Release() error { return s.db.Close() }
+func (s *Session) Release() error {
+	s.unpin()
+	return s.db.Close()
+}
+
+// unpin closes the editor's connection (rolling back an open transaction).
+func (s *Session) unpin() {
+	s.pinMu.Lock()
+	defer s.pinMu.Unlock()
+	if s.pinned != nil {
+		s.pinned.Close()
+		s.pinned = nil
+	}
+}
 
 func (s *Session) Info() Info { return s.info }
 
@@ -301,6 +321,7 @@ func withArgs(q string, args []any) string {
 }
 
 func (s *Session) Close() error {
+	s.unpin()
 	err := s.db.Close()
 	if s.target.Close != nil {
 		s.target.Close()

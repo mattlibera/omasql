@@ -270,7 +270,16 @@ func pgText(v any, typ string) ([]byte, bool) {
 		case "TIMESTAMP":
 			return []byte(x.Format("2006-01-02 15:04:05.999999")), false
 		}
-		return []byte(x.Format("2006-01-02 15:04:05.999999-07")), false
+		// Keep the offset's minutes (+05:30) and seconds (LMT), which
+		// PG prints only when non-zero; dropping them changes the value.
+		layout := "2006-01-02 15:04:05.999999-07"
+		if _, off := x.Zone(); off%3600 != 0 {
+			layout += ":00"
+			if off%60 != 0 {
+				layout += ":00"
+			}
+		}
+		return []byte(x.Format(layout)), false
 	case *big.Int:
 		return []byte(x.String()), false
 	case fmt.Stringer:

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -162,7 +163,9 @@ const (
 	KindDestructive
 )
 
-// words returns upper-cased bare words outside quotes and comments.
+// words returns upper-cased bare words outside quotes and comments, plus
+// "(" and ")" tokens so callers can tell subqueries apart. MySQL's
+// executable comments (/*! … */) are code, so their contents count.
 func words(s string) []string {
 	var out []string
 	var cur strings.Builder
@@ -185,6 +188,12 @@ func words(s string) []string {
 			} else {
 				i = len(s)
 			}
+		case strings.HasPrefix(s[i:], "/*!") || strings.HasPrefix(s[i:], "/*M!"):
+			flush()
+			i += strings.Index(s[i:], "!")
+			for i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9' {
+				i++ // version number
+			}
 		case c == '/' && strings.HasPrefix(s[i:], "/*"):
 			flush()
 			if j := strings.Index(s[i+2:], "*/"); j >= 0 {
@@ -192,6 +201,9 @@ func words(s string) []string {
 			} else {
 				i = len(s)
 			}
+		case c == '(' || c == ')':
+			flush()
+			out = append(out, string(c))
 		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9':
 			cur.WriteByte(c)
 		default:
@@ -202,49 +214,143 @@ func words(s string) []string {
 	return out
 }
 
+// stmtStart are the words a (sub)statement can start with after EXPLAIN,
+// ANALYZE or a WITH clause.
+var stmtStart = map[string]bool{"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true, "REPLACE": true,
+	"MERGE": true, "VALUES": true, "TABLE": true, "WITH": true}
+
 // Classify reports whether a statement only reads, writes, or is destructive
 // enough to need confirmation (with a reason).
 func Classify(stmt string) (StmtKind, string) {
-	w := words(stmt)
+	return classifyWords(words(stmt))
+}
+
+func classifyWords(w []string) (StmtKind, string) {
+	for len(w) > 0 && (w[0] == "(" || w[0] == ")") {
+		w = w[1:]
+	}
 	if len(w) == 0 {
 		return KindRead, ""
 	}
-	has := func(k string) bool {
-		for _, x := range w[1:] {
-			if x == k {
-				return true
-			}
-		}
-		return false
-	}
 	switch w[0] {
-	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "USE", "HELP", "CHECKSUM", "TABLE", "VALUES":
-		return KindRead, ""
-	case "WITH":
-		for _, k := range []string{"UPDATE", "DELETE"} {
-			if has(k) {
-				return Classify(strings.Join(w[indexOf(w, k):], " "))
+	case "SELECT", "SHOW", "DESCRIBE", "DESC", "USE", "HELP", "CHECKSUM", "TABLE", "VALUES":
+		return worstDML(w, KindRead)
+	case "EXPLAIN", "ANALYZE":
+		// EXPLAIN ANALYZE (Postgres) and MariaDB's ANALYZE <stmt> execute
+		// the statement; plain EXPLAIN only plans it.
+		for i := 1; i < len(w); i++ {
+			if w[0] == "ANALYZE" && i == 1 && (w[i] == "TABLE" || w[i] == "VERBOSE") {
+				break // MySQL ANALYZE TABLE / Postgres ANALYZE VERBOSE t
+			}
+			if stmtStart[w[i]] {
+				if w[0] == "ANALYZE" || slices.Contains(w[1:i], "ANALYZE") {
+					return classifyWords(w[i:])
+				}
+				return KindRead, ""
 			}
 		}
-		return KindRead, ""
-	case "UPDATE":
-		if !has("WHERE") {
-			return KindDestructive, "UPDATE without WHERE affects every row"
+		if w[0] == "EXPLAIN" {
+			return KindRead, ""
 		}
-		return KindWrite, ""
-	case "DELETE":
-		if !has("WHERE") {
-			return KindDestructive, "DELETE without WHERE removes every row"
+		return KindWrite, "" // ANALYZE TABLE
+	case "WITH":
+		// The main statement follows the CTEs at depth 0; data-modifying
+		// CTEs (Postgres) are judged by worstDML.
+		depth := 0
+		for i := 1; i < len(w); i++ {
+			switch w[i] {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			default:
+				if depth == 0 && stmtStart[w[i]] && w[i] != "WITH" && w[i] != "TABLE" {
+					k, why := classifyWords(w[i:])
+					if k2, why2 := worstDML(w, KindRead); k2 > k {
+						return k2, why2
+					}
+					return k, why
+				}
+			}
 		}
-		return KindWrite, ""
+		return worstDML(w, KindRead)
+	case "UPDATE", "DELETE":
+		return dml(w)
 	case "DROP":
 		return KindDestructive, "DROP permanently removes " + strings.ToLower(strings.Join(w[1:min(len(w), 2)], " "))
 	case "TRUNCATE":
 		return KindDestructive, "TRUNCATE removes every row"
 	case "ALTER":
 		return KindDestructive, "ALTER changes the schema"
+	case "CREATE":
+		if len(w) > 3 && w[1] == "OR" && w[2] == "REPLACE" && w[3] == "TABLE" {
+			return KindDestructive, "CREATE OR REPLACE TABLE drops the existing table"
+		}
 	}
-	return KindWrite, ""
+	return worstDML(w, KindWrite)
+}
+
+// dml classifies an UPDATE/DELETE starting at w[0]: destructive unless a
+// WHERE appears at its own nesting level (not just inside a subquery).
+func dml(w []string) (StmtKind, string) {
+	depth := 0
+	for _, x := range w[1:] {
+		switch x {
+		case "(":
+			depth++
+		case ")":
+			if depth--; depth < 0 {
+				break
+			}
+		case "WHERE":
+			if depth == 0 {
+				return worstDML(w[1:], KindWrite)
+			}
+		}
+		if depth < 0 {
+			break
+		}
+	}
+	if w[0] == "UPDATE" {
+		return KindDestructive, "UPDATE without WHERE affects every row"
+	}
+	return KindDestructive, "DELETE without WHERE removes every row"
+}
+
+// worstDML raises base to at least a write when w contains a nested
+// INSERT/UPDATE/DELETE/MERGE (Postgres data-modifying CTEs, subqueries),
+// and to destructive when a nested UPDATE/DELETE has no WHERE of its own.
+func worstDML(w []string, base StmtKind) (StmtKind, string) {
+	kind, why := base, ""
+	for i := 1; i < len(w); i++ {
+		if w[i-1] != "(" {
+			continue
+		}
+		switch w[i] {
+		case "INSERT", "MERGE":
+			if kind < KindWrite {
+				kind = KindWrite
+			}
+		case "UPDATE", "DELETE":
+			// Only up to the closing parenthesis of this subquery.
+			depth, end := 0, len(w)
+			for j := i; j < len(w); j++ {
+				if w[j] == "(" {
+					depth++
+				} else if w[j] == ")" {
+					if depth == 0 {
+						end = j
+						break
+					}
+					depth--
+				}
+			}
+			if k, r := dml(w[i:end]); k > kind {
+				kind, why = k, r
+			}
+		}
+	}
+	return kind, why
 }
 
 func indexOf(xs []string, s string) int {
@@ -259,8 +365,14 @@ func indexOf(xs []string, s string) int {
 // returnsRows guesses whether to use Query rather than Exec.
 func returnsRows(stmt string) bool {
 	w := words(stmt)
+	for len(w) > 0 && w[0] == "(" {
+		w = w[1:]
+	}
 	if len(w) == 0 {
 		return false
+	}
+	if slices.Contains(w, "RETURNING") {
+		return true // INSERT/UPDATE/DELETE … RETURNING
 	}
 	switch w[0] {
 	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "CALL", "TABLE", "VALUES", "HELP", "CHECKSUM", "CHECK", "ANALYZE", "OPTIMIZE", "REPAIR":

@@ -116,12 +116,20 @@ func BuildChanges(d Dialect, database, table string, cols []Column, changes []Ro
 					disp = append(disp, d.QuoteLiteral(v))
 					args = append(args, v.arg())
 				}
-				out = append(out, Statement{
+				st := Statement{
 					SQL:     fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", target, strings.Join(names, ", "), strings.Join(phs, ", ")),
 					Args:    args,
 					Display: fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);", target, strings.Join(names, ", "), strings.Join(disp, ", ")),
 					Kind:    kind,
-				})
+				}
+				if len(names) == 0 { // every column left to its default
+					st.SQL = "INSERT INTO " + target + " DEFAULT VALUES"
+					if d == MySQL {
+						st.SQL = "INSERT INTO " + target + " () VALUES ()"
+					}
+					st.Display = st.SQL + ";"
+				}
+				out = append(out, st)
 			}
 		}
 	}

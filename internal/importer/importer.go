@@ -329,7 +329,12 @@ func (m Mapping) Args(rec []Field) ([]any, error) {
 
 func isBinaryType(t string) bool {
 	t = strings.ToLower(t)
-	return t == "bytea" || strings.HasSuffix(t, "blob") || strings.HasPrefix(t, "binary") || strings.HasPrefix(t, "varbinary")
+	for _, p := range []string{"binary", "varbinary", "bit", "geometry", "point", "linestring", "polygon", "multi"} {
+		if strings.HasPrefix(t, p) {
+			return true // what export writes as 0x hex
+		}
+	}
+	return t == "bytea" || strings.HasSuffix(t, "blob")
 }
 
 // isBoolType: MySQL's BOOLEAN is tinyint(1), which won't take 'true'.

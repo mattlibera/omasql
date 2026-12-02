@@ -43,6 +43,22 @@ func TestClassify(t *testing.T) {
 		"with x as (select 1) delete from t":   KindDestructive,
 		"with x as (select 1) select * from x": KindRead,
 		"/* note */ delete from t where a = 1": KindWrite,
+		// Review findings: a WHERE only in a subquery doesn't count.
+		"UPDATE users SET plan = (SELECT id FROM plans WHERE name='free')":   KindDestructive,
+		"update t set a = 1 where id in (select id from u)":                  KindWrite,
+		"delete from t where a = (select max(a) from t)":                     KindWrite,
+		"EXPLAIN ANALYZE DELETE FROM users":                                  KindDestructive,
+		"explain (analyze, buffers) update t set a = 1 where id = 1":         KindWrite,
+		"explain delete from t":                                              KindRead,
+		"analyze delete from t":                                              KindDestructive,
+		"analyze table t":                                                    KindWrite,
+		"/*!50000 DROP TABLE users */":                                       KindDestructive,
+		"with s as (select 1) insert into t select * from s returning *":     KindWrite,
+		"with d as (delete from t returning *) select * from d":              KindDestructive,
+		"with d as (delete from t where id = 1 returning *) select * from d": KindWrite,
+		"select * from t where id in (select id from (select 1 as id) x)":    KindRead,
+		"create or replace table t (a int)":                                  KindDestructive,
+		"(select 1) union (select 2)":                                        KindRead,
 	}
 	for sql, want := range cases {
 		if got, why := Classify(sql); got != want {
@@ -67,5 +83,14 @@ SELECT "a;b" FROM t`
 	// The same buffer split as MySQL treats # as a comment.
 	if n := len(SplitStatements("SELECT 1 # ; not a statement\n")); n != 1 {
 		t.Fatal(n)
+	}
+}
+
+func TestReturnsRows(t *testing.T) {
+	for sql, want := range map[string]bool{"insert into t values (1) returning id": true, "insert into t values (1)": false,
+		"delete from t where a = 1 RETURNING *": true, "(select 1)": true, "update t set a = 'returning' where id = 1": false} {
+		if returnsRows(sql) != want {
+			t.Errorf("%q", sql)
+		}
 	}
 }

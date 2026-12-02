@@ -49,7 +49,7 @@ func QuoteLiteral(v Value) string {
 	case v.Null:
 		return "NULL"
 	case v.Binary:
-		return fmt.Sprintf("0x%x", v.Raw)
+		return fmt.Sprintf("X'%x'", v.Raw) // 0x alone (empty) is not a literal
 	}
 	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`, "\x00", `\0`)
 	return "'" + r.Replace(string(v.Raw)) + "'"

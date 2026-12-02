@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,6 +52,32 @@ func (r PageRequest) backwards() bool { return r.Before != nil || r.Last }
 // another column, that column must be NOT NULL (NULLs break row-value
 // comparison); otherwise paging falls back to OFFSET.
 func KeyColumns(r PageRequest) (key []string, keyset bool) {
+	key, keyset = keyColumns(r)
+	if keyset {
+		for _, c := range r.Columns {
+			if slices.Contains(key, c.Name) && !cursorSafe(c.Type) {
+				return key, false
+			}
+		}
+	}
+	return key, keyset
+}
+
+// cursorSafe reports whether a value read back as text compares in the
+// same order as ORDER BY sorts the column. MySQL FLOAT reads back rounded
+// ('0.1' is below the stored 0.1f) and ENUM/SET sort by declaration index
+// but compare as strings, so keyset paging would repeat or skip rows.
+func cursorSafe(typ string) bool {
+	t := strings.ToLower(typ)
+	for _, p := range []string{"float", "double", "real", "enum", "set("} {
+		if strings.HasPrefix(t, p) {
+			return false
+		}
+	}
+	return true
+}
+
+func keyColumns(r PageRequest) (key []string, keyset bool) {
 	pk := PrimaryKey(r.Columns)
 	if r.Sort == "" {
 		return pk, len(pk) > 0
@@ -172,6 +200,9 @@ func KeyValues(r PageRequest, row []Value) []Value {
 
 func (s *Session) FetchPage(ctx context.Context, r PageRequest) (Page, error) {
 	q, args := BuildPageQuery(s.info.DialectOf(), r)
+	if len(Split(s.info.DialectOf(), q)) > 1 {
+		return Page{}, errors.New("the filter must be one condition (no ;)")
+	}
 	start := time.Now()
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {
