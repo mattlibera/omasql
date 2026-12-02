@@ -744,3 +744,9 @@ func cursorStyle(st theme.Styles, insert bool) lipgloss.Style {
 	}
 	return st.Cursor
 }
+
+// scroll moves the cursor d lines (mouse wheel).
+func (e *vimEditor) scroll(d int) {
+	e.row += d
+	e.clamp()
+}

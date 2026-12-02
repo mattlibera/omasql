@@ -390,20 +390,9 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 	}
 	bodyH := max(1, h-2)
 	g.scrollTo(w, bodyH)
-	var visCols []int
-	used := 0
+	visCols := g.shownCols(w)
 	vis := g.visible()
 	fz := g.frozenN(len(vis))
-	for k, i := range vis {
-		if k >= fz && k < g.left {
-			continue
-		}
-		if used >= w {
-			break
-		}
-		visCols = append(visCols, i)
-		used += g.widths[i] + 1
-	}
 	frozenEnd := -1 // last frozen column, drawn with a divider
 	if fz > 0 {
 		frozenEnd = vis[fz-1]
@@ -648,4 +637,44 @@ func (g *grid) toggleFreeze() {
 		g.pref().frozen = n
 	}
 	g.left = 0
+}
+
+// shownCols lists the columns drawn in width w: frozen ones, then from left.
+func (g *grid) shownCols(w int) []int {
+	var out []int
+	used := 0
+	vis := g.visible()
+	fz := g.frozenN(len(vis))
+	for k, i := range vis {
+		if k >= fz && k < g.left {
+			continue
+		}
+		if used >= w {
+			break
+		}
+		out = append(out, i)
+		used += g.widths[i] + 1
+	}
+	return out
+}
+
+// cellAt maps a point inside the grid (x from its left edge, y from its
+// header line) to a row and column; ok is false off the cells.
+func (g *grid) cellAt(x, y, w int) (row, col int, ok bool) {
+	if y < 1 || len(g.widths) != len(g.cols) {
+		return 0, 0, false
+	}
+	row = g.top + y - 1
+	if row >= len(g.rows) {
+		return 0, 0, false
+	}
+	pos := 0
+	for _, c := range g.shownCols(w) {
+		end := pos + 1 + g.widths[c]
+		if x < end {
+			return row, c, true
+		}
+		pos = end
+	}
+	return 0, 0, false
 }

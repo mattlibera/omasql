@@ -127,8 +127,8 @@ func TestLoadSettings(t *testing.T) {
 	if s, err = LoadSettings(p); err != nil || s.NotifyAfter != 2500*time.Millisecond {
 		t.Fatal(s, err)
 	}
-	os.WriteFile(p, []byte("[notify]\nafter_seconds = 0\n"), 0o600)
-	if s, _ = LoadSettings(p); s.NotifyAfter != 0 {
+	os.WriteFile(p, []byte("[notify]\nafter_seconds = 0\n[ui]\nmouse = false\n"), 0o600)
+	if s, _ = LoadSettings(p); s.NotifyAfter != 0 || s.Mouse {
 		t.Fatal(s)
 	}
 	os.WriteFile(p, []byte("[notify]\nafter_seconds = -1\n"), 0o600)

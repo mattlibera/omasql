@@ -126,7 +126,7 @@ omasql should feel like a sibling of lazygit and lazydocker. If you know lazygit
 - **Screen modes:** `+`/`_` cycle normal → half → fullscreen main view, as in lazygit.
 - **The env badge and top border use the connection's color.** Production looks visibly different at a glance.
 - **Footer:** context key hints, plus the pending-change count.
-- **Mouse:** click to focus or select, and scroll. Same as lazygit: supported, never required.
+- **Mouse:** click to focus a panel or select an item or cell. Clicking the selected item again opens it, like `enter`. The wheel scrolls whatever is under the pointer, including the pager and the record view, without moving focus. Like lazygit, it's supported, never required, and can be turned off with `[ui] mouse = false` in `config.toml` (shift-drag still selects text in most terminals while it's on).
 
 ### 4.2 Screens
 

@@ -109,7 +109,7 @@ func runTUI(initial string, extra []config.Connection) error {
 	m := ui.New(ui.Options{
 		Backend: ui.NewRealBackend(), Keymap: km, Palette: pal,
 		ThemeUpdates: updates, InitialConnection: initial, Extra: extra,
-		Notifier: notify.NewSystem(), NotifyAfter: settings.NotifyAfter,
+		Notifier: notify.NewSystem(), NotifyAfter: settings.NotifyAfter, Mouse: settings.Mouse,
 	})
 	_, err = tea.NewProgram(m).Run()
 	return err

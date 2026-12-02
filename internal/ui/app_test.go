@@ -1231,3 +1231,50 @@ func TestHideAndFreezeColumns(t *testing.T) {
 		t.Fatal("second | should unfreeze")
 	}
 }
+
+func click(x, y int) tea.MouseClickMsg {
+	return tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft}
+}
+
+func TestMouse(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.m.mouse = true
+	d.keys("space") // connect local; focus moves to [2]
+	r := d.m.panelRects()[panelTables]
+	// Click the third table: selects it.
+	d.send(click(r.x+5, r.y+3))
+	if d.m.focus != panelTables || d.m.tableList.cursor != 2 {
+		t.Fatalf("focus %d cursor %d", d.m.focus, d.m.tableList.cursor)
+	}
+	// Click it again: opens it in [0].
+	d.send(click(r.x+5, r.y+3))
+	if d.m.focus != panelMain || d.m.grid.table == "" {
+		t.Fatal("second click should open the table")
+	}
+	// Click a cell in the grid: row 4 (y = border + header + 3), column 2.
+	mr := d.m.panelRects()[panelMain]
+	g := &d.m.grid
+	x := mr.x + 1 + 1 + g.widths[0] + 1 + 1 // past column 0 and into column 1
+	d.send(click(x, mr.y+1+1+3))
+	if g.cur != 3 || g.col != 1 {
+		t.Fatalf("cell: cur=%d col=%d", g.cur, g.col)
+	}
+	// Wheel over the grid scrolls it.
+	d.send(tea.MouseWheelMsg{X: x, Y: mr.y + 5, Button: tea.MouseWheelDown})
+	if g.cur != 3+wheelStep {
+		t.Fatalf("wheel: cur=%d", g.cur)
+	}
+	// Clicking [1] focuses it.
+	cr := d.m.panelRects()[panelConns]
+	d.send(click(cr.x+3, cr.y))
+	if d.m.focus != panelConns {
+		t.Fatal("click on [1] border should focus it")
+	}
+	// Disabled: ignored.
+	d.m.mouse = false
+	d.send(click(mr.x+5, mr.y+5))
+	if d.m.focus != panelConns {
+		t.Fatal("mouse off should ignore clicks")
+	}
+}

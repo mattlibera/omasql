@@ -288,9 +288,12 @@ type Settings struct {
 	// NotifyAfter is how long a query must run before its completion sends a
 	// desktop notification (when omasql isn't focused). 0 disables it.
 	NotifyAfter time.Duration
+	// Mouse turns on click/wheel support (shift-drag still selects text in
+	// most terminals).
+	Mouse bool
 }
 
-func DefaultSettings() Settings { return Settings{NotifyAfter: 10 * time.Second} }
+func DefaultSettings() Settings { return Settings{NotifyAfter: 10 * time.Second, Mouse: true} }
 
 func SettingsPath() string { return filepath.Join(Dir(), "config.toml") }
 
@@ -298,12 +301,17 @@ func SettingsPath() string { return filepath.Join(Dir(), "config.toml") }
 //
 //	[notify]
 //	after_seconds = 10   # 0 turns notifications off
+//	[ui]
+//	mouse = true
 func LoadSettings(path string) (Settings, error) {
 	s := DefaultSettings()
 	var f struct {
 		Notify struct {
 			AfterSeconds *float64 `toml:"after_seconds"`
 		} `toml:"notify"`
+		UI struct {
+			Mouse *bool `toml:"mouse"`
+		} `toml:"ui"`
 	}
 	if _, err := toml.DecodeFile(path, &f); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -316,6 +324,9 @@ func LoadSettings(path string) (Settings, error) {
 			return s, fmt.Errorf("%s: notify.after_seconds must be >= 0", path)
 		}
 		s.NotifyAfter = time.Duration(*a * float64(time.Second))
+	}
+	if f.UI.Mouse != nil {
+		s.Mouse = *f.UI.Mouse
 	}
 	return s, nil
 }

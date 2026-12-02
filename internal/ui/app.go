@@ -73,6 +73,8 @@ type Options struct {
 	// Notifier and NotifyAfter control long-query notifications (nil/0 = off).
 	Notifier    Notifier
 	NotifyAfter time.Duration
+	// Mouse enables click and wheel support.
+	Mouse bool
 }
 
 type Model struct {
@@ -138,6 +140,7 @@ type Model struct {
 	pg pagerState
 	// roOverride is set when W flipped read-only away from the config.
 	roOverride bool
+	mouse      bool
 }
 
 type pendingConnect struct {
@@ -161,7 +164,7 @@ func New(o Options) Model {
 	m := Model{
 		be: o.Backend, km: o.Keymap, st: theme.NewStyles(o.Palette), themes: o.ThemeUpdates,
 		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection, extra: o.Extra,
-		notifier: o.Notifier, notifyAfter: o.NotifyAfter,
+		notifier: o.Notifier, notifyAfter: o.NotifyAfter, mouse: o.Mouse,
 		schema: &schemaInfo{columns: map[string][]string{}},
 	}
 	m.q = queryState{ed: newEditor("")}
@@ -389,6 +392,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case readOnlyMsg:
 		return m.onReadOnly(msg)
+
+	case tea.MouseMsg:
+		if !m.mouse {
+			return m, nil
+		}
+		return m.onMouse(msg)
 
 	case tea.FocusMsg:
 		m.termFocus = focusIn
@@ -837,7 +846,12 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	a := string(action)
+	return m.act(string(action))
+}
+
+// act runs a keymap action in the current context; keys and the mouse both
+// come through here.
+func (m Model) act(a string) (tea.Model, tea.Cmd) {
 
 	if m.focus == panelMain && m.mainTab == mainStructure {
 		if mm, cmd, ok := m.structureAction(a); ok {
@@ -1427,6 +1441,9 @@ func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
 	v.ReportFocus = true
+	if m.mouse {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	v.WindowTitle = "omasql"
 	return v
 }
@@ -1556,16 +1573,21 @@ func (m Model) footerLine() string {
 	return fit(" "+strings.Join(parts, "  "), m.w)
 }
 
-func (m Model) sideView(w, h int) string {
-	connH := 3
+// sideHeights splits the sidebar height h between [1], [2] and [3].
+func (m Model) sideHeights(h int) (connH, tablesH, queryH int) {
+	connH = 3
 	if m.focus == panelConns {
 		connH = min(max(len(m.connList.items)+2, 3), max(3, h/2))
 	}
-	queryH := 3
+	queryH = 3
 	if m.focus == panelQuery {
 		queryH = max(5, h/3)
 	}
-	tablesH := max(3, h-connH-queryH)
+	return connH, max(3, h-connH-queryH), queryH
+}
+
+func (m Model) sideView(w, h int) string {
+	connH, tablesH, queryH := m.sideHeights(h)
 	return lipgloss.JoinVertical(lipgloss.Left,
 		m.panelViewH(panelConns, w, connH),
 		m.panelViewH(panelTables, w, tablesH),
