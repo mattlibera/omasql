@@ -1,13 +1,20 @@
 # omasql — spec
 
-A keyboard-driven TUI MySQL/MariaDB client for Omarchy. Basically TablePlus in a terminal: a saved list of connections, a table browser, a data grid you can edit, and a query editor. It uses the Omarchy theme and follows theme changes live.
+A keyboard-driven TUI MySQL/MariaDB and PostgreSQL client for Omarchy. Basically TablePlus in a terminal: a saved list of connections, a table browser, a data grid you can edit, and a query editor. It uses the Omarchy theme and follows theme changes live.
 
 ## 1. Positioning and non-goals
 
-**What it is:** a MySQL-only client that handles MySQL well, with first-class support for local, Docker, and SSH-tunnelled connections.
+**What it is:** a MySQL/MariaDB client that also speaks PostgreSQL, with first-class support for local, Docker, and SSH-tunnelled connections.
+
+**Postgres (`engine = "postgres"`):** the same UI over a `Dialect` seam, which covers quoting, placeholders, statement splitting and qualification. Postgres *schemas* sit where MySQL *databases* do: `[2]` browses a schema and `D` switches schema. The Postgres database is fixed per connection, as in TablePlus. Everything else works on both engines:
+  - keyset paging, filter and sort, and edits with commit review (no `LIMIT 1`, so the exactly-one-row check does the guarding);
+  - cancel (`pg_cancel_backend`), and read-only (`default_transaction_read_only`) with `W`;
+  - the Structure tab (built from the catalog, with a `CREATE TABLE` that replays) and the Processes tab (`pg_stat_activity`);
+  - Docker discovery (postgres, postgis, timescaledb and pgvector images, with `POSTGRES_*` credentials), `.env` (`DB_CONNECTION=pgsql`), `postgres://` URLs, and Unix sockets in `/run/postgresql`;
+  - `shell` and `dump` (pgcli or psql, and pg_dump, with a temporary `PGPASSFILE` and read-only via `PGOPTIONS`).
 
 **Non-goals for v1:**
-- Postgres, SQLite, or other engines. sqlit goes multi-engine and ends up as a lowest-common-denominator UI. If more engines come later, the driver interface allows it, but they won't shape the design.
+- SQLite or other engines beyond MySQL/MariaDB and PostgreSQL. sqlit goes multi-engine and ends up as a lowest-common-denominator UI. Postgres was added through the dialect seam without changing the design, and any further engine has to clear the same bar.
 - Schema design or ERD tooling.
 - Being a general shell REPL. `mycli` already does that, and we can hand off to it (see §8).
 
@@ -289,4 +296,4 @@ internal/ui           bubbletea models: picker, sidebar, grid, record, structure
 
 - ~~What's the reference UX?~~ Decided: lazygit and lazydocker, including their keybindings, vim-first (§4.0, §4.4). sqlit is the anti-reference.
 - ~~Shared or per-project connection files?~~ Decided: no. Connections are local to the machine only, like TablePlus (`~/.config/omasql/connections.toml` plus the keyring). `omasql .` still reads a project's `.env` to make a temporary connection, but never writes connection files into a repo.
-- Should Postgres be on the roadmap, or is this permanently MySQL/MariaDB-only?
+- ~~Should Postgres be on the roadmap?~~ Decided: yes, added (§1).

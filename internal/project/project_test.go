@@ -71,7 +71,20 @@ func TestDetectErrors(t *testing.T) {
 	if _, err := Detect(projectDir(t, "none", ""), nil); !errors.Is(err, ErrNoEnv) {
 		t.Fatal(err)
 	}
-	if _, err := Detect(projectDir(t, "pg", "DB_CONNECTION=pgsql\n"), nil); err == nil || !strings.Contains(err.Error(), "pgsql") {
+	if _, err := Detect(projectDir(t, "sq", "DB_CONNECTION=sqlite\n"), nil); err == nil || !strings.Contains(err.Error(), "sqlite") {
 		t.Fatal(err)
+	}
+}
+
+func TestDetectPostgres(t *testing.T) {
+	dir := projectDir(t, "shop", "DB_CONNECTION=pgsql\nDB_HOST=pgsql\nDB_DATABASE=laravel\nDB_USERNAME=sail\nDB_PASSWORD=password\n")
+	cts := []docker.Container{{Name: "shop-pgsql-1", Labels: map[string]string{"com.docker.compose.project": "shop", "com.docker.compose.service": "pgsql", "com.docker.compose.project.working_dir": dir}}}
+	c, err := Detect(dir, cts)
+	if err != nil || !c.IsPostgres() || c.Port != 5432 || c.Transport != config.Docker || c.Docker.Service != "pgsql" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c, _ = Detect(projectDir(t, "u", "DATABASE_URL=postgresql://app:pw@127.0.0.1/shop\n"), nil)
+	if !c.IsPostgres() || c.Port != 5432 || c.Database != "shop" {
+		t.Fatalf("%+v", c)
 	}
 }

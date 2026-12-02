@@ -23,24 +23,24 @@ func env(installed map[string]string) Env {
 
 func TestFindShellAndFlavor(t *testing.T) {
 	e := env(map[string]string{"mysql": "mysql from 11.4.2-MariaDB, client 15.2", "mysqldump": "Ver 8.4"})
-	cl, err := e.FindShell("", false)
+	cl, err := e.FindShell("", Server{})
 	if err != nil || cl.Path != "/usr/bin/mysql" || cl.Flavor != FlavorMariaDB {
 		t.Fatalf("%+v %v", cl, err)
 	}
-	d, _ := e.FindDump(true)
+	d, _ := e.FindDump(Server{MariaDB: true})
 	if d.Path != "/usr/bin/mysqldump" || d.Flavor != FlavorMySQL {
 		t.Fatalf("%+v", d)
 	}
 	e = env(map[string]string{"mycli": "", "mariadb": ""})
-	if cl, _ := e.FindShell("", true); cl.Flavor != FlavorMycli {
+	if cl, _ := e.FindShell("", Server{MariaDB: true}); cl.Flavor != FlavorMycli {
 		t.Fatal("mycli first")
 	}
-	if cl, _ := e.FindShell("mariadb", true); cl.Flavor != FlavorMariaDB {
+	if cl, _ := e.FindShell("mariadb", Server{MariaDB: true}); cl.Flavor != FlavorMariaDB {
 		t.Fatal("prefer wins")
 	}
 	e = env(nil)
 	e.HasOmarchy = true
-	if _, err := e.FindShell("", false); !errors.Is(err, ErrNoClient) || !strings.Contains(err.Error(), "omarchy pkg add mariadb-clients") {
+	if _, err := e.FindShell("", Server{}); !errors.Is(err, ErrNoClient) || !strings.Contains(err.Error(), "omarchy pkg add mariadb-clients") {
 		t.Fatal(err)
 	}
 }
@@ -82,5 +82,28 @@ func TestDumpInvocation(t *testing.T) {
 	}
 	if _, err := Dump(cl, c, "h", 1, "pw", []string{"t"}, nil); err == nil {
 		t.Fatal("tables without a database")
+	}
+}
+
+func TestPostgresClients(t *testing.T) {
+	e := env(map[string]string{"psql": "", "pg_dump": "", "mycli": ""})
+	cl, err := e.FindShell("", Server{Postgres: true})
+	if err != nil || cl.Flavor != FlavorPostgres || cl.Path != "/usr/bin/psql" {
+		t.Fatalf("%+v %v", cl, err)
+	}
+	c := config.Connection{Engine: config.Postgres, User: "app", Database: "shop", SSL: "required", Env: "production"}
+	inv := Shell(cl, c, "127.0.0.1", 5000, `p:w\x`, []string{"-X"})
+	if !slices.Equal(inv.Args, []string{"-h", "127.0.0.1", "-p", "5000", "-U", "app", "-d", "shop", "-X"}) ||
+		inv.DefaultsEnv != "PGPASSFILE" || inv.Defaults != "*:*:*:*:p\\:w\\\\x\n" ||
+		!slices.Contains(inv.Env, "PGOPTIONS=-c default_transaction_read_only=on") || !slices.Contains(inv.Env, "PGSSLMODE=require") {
+		t.Fatalf("%q %q %q", inv.Args, inv.Env, inv.Defaults)
+	}
+	d, _ := e.FindDump(Server{Postgres: true})
+	inv, _ = Dump(d, c, "h", 1, "pw", []string{"users", "orders"}, []string{"--schema-only"})
+	if !slices.Equal(inv.Args[8:], []string{"-t", "users", "-t", "orders", "--schema-only"}) || slices.Contains(inv.Env, "PGOPTIONS=-c default_transaction_read_only=on") {
+		t.Fatalf("%q", inv.Args)
+	}
+	if _, err := env(nil).FindDump(Server{Postgres: true}); err == nil || !strings.Contains(err.Error(), "PostgreSQL") {
+		t.Fatal(err)
 	}
 }

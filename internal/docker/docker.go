@@ -222,12 +222,15 @@ func Find(cs []Container, o config.DockerOpts) (Container, error) {
 }
 
 // Addr returns where to reach MySQL inside ct from the host.
-func Addr(ct Container) (string, error) {
+func Addr(ct Container) (string, error) { return AddrPort(ct, 3306) }
+
+// AddrPort is Addr for a server listening on port inside the container.
+func AddrPort(ct Container, port int) (string, error) {
 	if ct.State != "running" {
 		return "", &StoppedError{ID: ct.ID, Name: ct.Name}
 	}
 	for _, p := range ct.Ports {
-		if p.ContainerPort == 3306 && p.HostPort != 0 {
+		if p.ContainerPort == port && p.HostPort != 0 {
 			host := p.HostIP
 			if host == "" || host == "0.0.0.0" || host == "::" {
 				host = "127.0.0.1"
@@ -236,7 +239,7 @@ func Addr(ct Container) (string, error) {
 		}
 	}
 	if ct.IP == "" {
-		return "", fmt.Errorf("container %s has no published 3306 port and no bridge IP", ct.Name)
+		return "", fmt.Errorf("container %s has no published %d port and no bridge IP", ct.Name, port)
 	}
-	return net.JoinHostPort(ct.IP, "3306"), nil
+	return net.JoinHostPort(ct.IP, strconv.Itoa(port)), nil
 }

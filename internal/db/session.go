@@ -54,6 +54,11 @@ func (t Target) Describe(c config.Connection) string {
 
 var socketCandidates = []string{"/run/mysqld/mysqld.sock", "/var/run/mysqld/mysqld.sock", "/tmp/mysql.sock"}
 
+func pgSocketCandidates(port int) []string {
+	f := ".s.PGSQL." + strconv.Itoa(port)
+	return []string{"/run/postgresql/" + f, "/var/run/postgresql/" + f, "/tmp/" + f}
+}
+
 func ResolveTarget(ctx context.Context, c config.Connection, d Deps) (Target, error) {
 	hostport := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	switch c.Transport {
@@ -63,12 +68,16 @@ func ResolveTarget(ctx context.Context, c config.Connection, d Deps) (Target, er
 		if c.Socket != "" {
 			return Target{Network: "unix", Addr: c.Socket}, nil
 		}
-		for _, p := range socketCandidates {
+		candidates, kind := socketCandidates, "MySQL"
+		if c.IsPostgres() {
+			candidates, kind = pgSocketCandidates(c.Port), "PostgreSQL"
+		}
+		for _, p := range candidates {
 			if _, err := os.Stat(p); err == nil {
 				return Target{Network: "unix", Addr: p}, nil
 			}
 		}
-		return Target{}, fmt.Errorf("no MySQL socket found (tried %s); set socket = \"…\"", strings.Join(socketCandidates, ", "))
+		return Target{}, fmt.Errorf("no %s socket found (tried %s); set socket = \"…\"", kind, strings.Join(candidates, ", "))
 	case config.Docker:
 		if d.Docker == nil {
 			return Target{}, errors.New("docker is not available (is the daemon running?)")
@@ -88,7 +97,7 @@ func ResolveTarget(ctx context.Context, c config.Connection, d Deps) (Target, er
 		if err != nil {
 			return Target{}, err
 		}
-		addr, err := docker.Addr(full)
+		addr, err := docker.AddrPort(full, docker.ServerPort(c.Engine))
 		if err != nil {
 			return Target{}, err
 		}

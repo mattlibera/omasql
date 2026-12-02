@@ -125,3 +125,25 @@ func TestCredentials(t *testing.T) {
 		t.Errorf("file secret should be unknown: %+v", c)
 	}
 }
+
+func TestPostgresImagesAndCredentials(t *testing.T) {
+	for img, want := range map[string]string{"postgres:17": "postgres", "postgis/postgis:16-3.4": "postgres", "timescale/timescaledb-ha:pg16": "postgres",
+		"pgvector/pgvector:pg17": "postgres", "bitnami/postgresql": "postgres", "mysql:8": "mysql", "redis": "", "postgres-exporter": ""} {
+		if got := Engine(img); got != want {
+			t.Errorf("%s: %q", img, got)
+		}
+	}
+	ct := Container{Image: "postgres:17", Env: []string{"POSTGRES_PASSWORD=pw", "POSTGRES_DB=app"}}
+	c := ct.Credentials()
+	if c.User != "postgres" || c.Database != "app" || c.Password != "pw" || c.PasswordVar != "POSTGRES_PASSWORD" {
+		t.Fatalf("%+v", c)
+	}
+	ct = Container{Image: "postgres", Env: []string{"POSTGRES_USER=sail", "POSTGRES_HOST_AUTH_METHOD=trust"}}
+	if c := ct.Credentials(); c.User != "sail" || c.Database != "sail" || !c.PasswordKnown || c.Password != "" {
+		t.Fatalf("%+v", c)
+	}
+	running := Container{Name: "db", State: "running", Ports: []PortBinding{{ContainerPort: 5432, HostPort: 55432}}}
+	if a, _ := AddrPort(running, 5432); a != "127.0.0.1:55432" {
+		t.Fatal(a)
+	}
+}

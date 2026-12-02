@@ -693,6 +693,9 @@ func (m *Model) rebuildConnList() {
 	var items []item
 	for _, c := range m.allConns() {
 		glyph := map[config.Transport]string{config.Docker: "docker", config.SSH: "ssh", config.Socket: "sock"}[c.Transport]
+		if c.IsPostgres() {
+			glyph = strings.TrimSpace("pg " + glyph)
+		}
 		right := strings.TrimSpace(c.Group + " " + glyph)
 		if c.Ephemeral {
 			right = "unsaved " + glyph

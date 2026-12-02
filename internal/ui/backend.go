@@ -189,7 +189,7 @@ func discovered(found []docker.Container, saved []config.Connection) []config.Co
 			// a saved tcp connection to the container's published port
 			for _, ct := range found {
 				for _, p := range ct.Ports {
-					if p.ContainerPort == 3306 && p.HostPort == c.Port {
+					if p.ContainerPort == docker.ServerPort(docker.Engine(ct.Image)) && p.HostPort == c.Port {
 						covered[ct.ID] = true
 					}
 				}
@@ -208,9 +208,10 @@ func discovered(found []docker.Container, saved []config.Connection) []config.Co
 			opts = &config.DockerOpts{ComposeProject: p, Service: s}
 			id = p + "-" + s
 		}
+		engine := docker.Engine(ct.Image)
 		c := config.Connection{
-			ID: unsafeID.ReplaceAllString(id, "-"), Name: ct.Name, Group: "Docker", Env: "local",
-			Transport: config.Docker, Port: 3306, SSL: "preferred", User: cr.User, Database: cr.Database,
+			ID: unsafeID.ReplaceAllString(id, "-"), Name: ct.Name, Group: "Docker", Env: "local", Engine: engine,
+			Transport: config.Docker, Port: docker.ServerPort(engine), SSL: "preferred", User: cr.User, Database: cr.Database,
 			Docker: opts, Ephemeral: true, Password: "prompt", SavePassword: "prompt",
 		}
 		if cr.PasswordKnown {

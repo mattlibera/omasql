@@ -19,6 +19,7 @@ const (
 	FlavorMySQL   Flavor = iota // Oracle mysql / mysqldump
 	FlavorMariaDB               // mariadb, mariadb-dump (and mysql → mariadb symlinks)
 	FlavorMycli
+	FlavorPostgres // psql, pgcli, pg_dump: libpq environment variables
 )
 
 // Env abstracts the system for tests.
@@ -53,6 +54,8 @@ func (e Env) flavor(path string) Flavor {
 	switch {
 	case base == "mycli":
 		return FlavorMycli
+	case base == "psql" || base == "pgcli" || base == "pg_dump":
+		return FlavorPostgres
 	case strings.HasPrefix(base, "mariadb"):
 		return FlavorMariaDB
 	case strings.Contains(e.Version(path), "MariaDB"):
@@ -61,8 +64,13 @@ func (e Env) flavor(path string) Flavor {
 	return FlavorMySQL
 }
 
-func (e Env) installHint() string {
-	if e.HasOmarchy {
+func (e Env) installHint(pg bool) string {
+	switch {
+	case pg && e.HasOmarchy:
+		return "install one with: omarchy pkg add postgresql-libs (or pgcli)"
+	case pg:
+		return "install the PostgreSQL client tools"
+	case e.HasOmarchy:
 		return "install one with: omarchy pkg add mariadb-clients"
 	}
 	return "install the MariaDB or MySQL client tools"
@@ -71,33 +79,47 @@ func (e Env) installHint() string {
 // ErrNoClient means none of the candidate binaries is installed.
 var ErrNoClient = errors.New("no MySQL client found")
 
-func (e Env) find(names []string) (Client, error) {
+func (e Env) find(names []string, pg bool) (Client, error) {
 	for _, n := range names {
 		if p, err := e.LookPath(n); err == nil {
 			return Client{Path: p, Flavor: e.flavor(p)}, nil
 		}
 	}
-	return Client{}, fmt.Errorf("%w (looked for %s); %s", ErrNoClient, strings.Join(names, ", "), e.installHint())
+	what := "MySQL"
+	if pg {
+		what = "PostgreSQL"
+	}
+	return Client{}, fmt.Errorf("%w: no %s client (looked for %s); %s", ErrNoClient, what, strings.Join(names, ", "), e.installHint(pg))
 }
 
-// FindShell picks the interactive client: prefer if given, else mycli, then
-// the server's own flavour first.
-func (e Env) FindShell(prefer string, serverMaria bool) (Client, error) {
-	if prefer != "" {
-		return e.find([]string{prefer})
-	}
-	if serverMaria {
-		return e.find([]string{"mycli", "mariadb", "mysql"})
-	}
-	return e.find([]string{"mycli", "mysql", "mariadb"})
+// Server describes what the tunnel reaches.
+type Server struct {
+	Postgres, MariaDB bool
 }
 
-// FindDump picks mysqldump or mariadb-dump, matching the server first.
-func (e Env) FindDump(serverMaria bool) (Client, error) {
-	if serverMaria {
-		return e.find([]string{"mariadb-dump", "mysqldump"})
+// FindShell picks the interactive client: prefer if given, else mycli/pgcli,
+// then the server's own client.
+func (e Env) FindShell(prefer string, s Server) (Client, error) {
+	switch {
+	case prefer != "":
+		return e.find([]string{prefer}, s.Postgres)
+	case s.Postgres:
+		return e.find([]string{"pgcli", "psql"}, true)
+	case s.MariaDB:
+		return e.find([]string{"mycli", "mariadb", "mysql"}, false)
 	}
-	return e.find([]string{"mysqldump", "mariadb-dump"})
+	return e.find([]string{"mycli", "mysql", "mariadb"}, false)
+}
+
+// FindDump picks pg_dump, or mysqldump/mariadb-dump matching the server.
+func (e Env) FindDump(s Server) (Client, error) {
+	switch {
+	case s.Postgres:
+		return e.find([]string{"pg_dump"}, true)
+	case s.MariaDB:
+		return e.find([]string{"mariadb-dump", "mysqldump"}, false)
+	}
+	return e.find([]string{"mysqldump", "mariadb-dump"}, false)
 }
 
 // DefaultsFile is an option file carrying only the password, so it never
@@ -139,8 +161,37 @@ type Invocation struct {
 	Args []string
 	Env  []string // extra environment (KEY=VALUE)
 	// Defaults, if non-empty, must be written to a 0600 file whose path
-	// replaces DefaultsPlaceholder in Args.
-	Defaults string
+	// replaces DefaultsPlaceholder in Args, or is put in the environment
+	// variable DefaultsEnv when that is set.
+	Defaults    string
+	DefaultsEnv string
+}
+
+// pgPassFile is a .pgpass line matching any host, port and database.
+func pgPassFile(password string) string {
+	r := strings.NewReplacer(`\`, `\\`, `:`, `\:`, "\n", "")
+	return "*:*:*:*:" + r.Replace(password) + "\n"
+}
+
+var pgSSLMode = map[string]string{"disabled": "disable", "preferred": "prefer", "required": "require", "verify-ca": "verify-ca", "verify-full": "verify-full"}
+
+// pgInvocation builds a libpq client command: connection details as flags,
+// password in a temporary PGPASSFILE, read-only via PGOPTIONS.
+func pgInvocation(cl Client, c config.Connection, host string, port int, password string, readOnly bool) Invocation {
+	db := c.Database
+	if db == "" {
+		db = c.User
+	}
+	inv := Invocation{Path: cl.Path, Args: []string{"-h", host, "-p", strconv.Itoa(port), "-U", c.User, "-d", db},
+		Defaults: pgPassFile(password), DefaultsEnv: "PGPASSFILE",
+		Env: []string{"PGAPPNAME=omasql", "PGSSLMODE=" + pgSSLMode[c.SSL]}}
+	if pgSSLMode[c.SSL] == "" {
+		inv.Env[1] = "PGSSLMODE=prefer"
+	}
+	if readOnly {
+		inv.Env = append(inv.Env, "PGOPTIONS=-c default_transaction_read_only=on")
+	}
+	return inv
 }
 
 const DefaultsPlaceholder = "\x00defaults\x00"
@@ -151,6 +202,11 @@ func connArgs(host string, port int, user string) []string {
 
 // Shell builds the interactive client command for c through host:port.
 func Shell(cl Client, c config.Connection, host string, port int, password string, extra []string) Invocation {
+	if cl.Flavor == FlavorPostgres {
+		inv := pgInvocation(cl, c, host, port, password, c.IsReadOnly())
+		inv.Args = append(inv.Args, extra...)
+		return inv
+	}
 	inv := Invocation{Path: cl.Path}
 	if cl.Flavor == FlavorMycli {
 		inv.Args = []string{"-h", host, "-P", strconv.Itoa(port), "-u", c.User}
@@ -177,6 +233,14 @@ func Shell(cl Client, c config.Connection, host string, port int, password strin
 // Dump builds the mysqldump/mariadb-dump command. With no database on the
 // connection and no tables, it dumps every database.
 func Dump(cl Client, c config.Connection, host string, port int, password string, tables, extra []string) (Invocation, error) {
+	if cl.Flavor == FlavorPostgres {
+		inv := pgInvocation(cl, c, host, port, password, false)
+		for _, t := range tables {
+			inv.Args = append(inv.Args, "-t", t)
+		}
+		inv.Args = append(inv.Args, extra...)
+		return inv, nil
+	}
 	if c.Database == "" && len(tables) > 0 {
 		return Invocation{}, errors.New("the connection has no database; tables need one")
 	}

@@ -35,6 +35,23 @@ service         = "mysql"
 
 `env = "production"` makes a connection read-only (enforced by the server) unless you set `readonly = false`.
 
+### PostgreSQL
+
+Add `engine = "postgres"` (the port defaults to 5432). Schemas show up where MySQL databases would: `[2]` lists a schema's tables, and `D` switches schema. The database itself comes from `database =` (default: the user name).
+
+```toml
+[[connection]]
+id        = "app-pg"
+name      = "app (Postgres)"
+engine    = "postgres"
+host      = "127.0.0.1"
+user      = "postgres"
+database  = "app"
+password  = "keyring"
+```
+
+Postgres containers are discovered in `[1]` too, `omasql .` understands `DB_CONNECTION=pgsql`, and `postgres://` URLs work anywhere a connection id does. `shell` and `dump` use pgcli or psql, and pg_dump (`omarchy pkg add postgresql-libs`).
+
 ## Keys
 
 The basics. `?` shows everything for the panel you're in, and every key can be rebound under `[keybinding.<context>]` in `~/.config/omasql/config.toml`.

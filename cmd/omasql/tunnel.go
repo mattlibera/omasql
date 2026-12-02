@@ -90,6 +90,10 @@ func openTunnel(ctx context.Context, id, bind string, port int) (*openedTunnel, 
 	return o, nil
 }
 
+func (o *openedTunnel) server() tunnel.Server {
+	return tunnel.Server{Postgres: o.c.IsPostgres(), MariaDB: o.isMariaDB}
+}
+
 func newTunnelCmd() *cobra.Command {
 	var port int
 	var bind string
@@ -110,7 +114,11 @@ func newTunnelCmd() *cobra.Command {
 			c := o.c
 			addr := net.JoinHostPort(o.host, strconv.Itoa(o.port))
 			fmt.Printf("%s (%s) is on %s\n", c.DisplayName(), o.target.Describe(c), addr)
-			fmt.Printf("  mysql://%s@%s/%s\n", c.User, addr, c.Database)
+			scheme := "mysql"
+			if c.IsPostgres() {
+				scheme = "postgres"
+			}
+			fmt.Printf("  %s://%s@%s/%s\n", scheme, c.User, addr, c.Database)
 			if c.IsReadOnly() {
 				fmt.Println("  warning: read-only is not enforced through the tunnel")
 			}
@@ -142,6 +150,9 @@ func runClient(o *openedTunnel, inv tunnel.Invocation) error {
 		}
 		for i, a := range inv.Args {
 			inv.Args[i] = strings.ReplaceAll(a, tunnel.DefaultsPlaceholder, f)
+		}
+		if inv.DefaultsEnv != "" {
+			inv.Env = append(inv.Env, inv.DefaultsEnv+"="+f)
 		}
 	}
 	sig := make(chan os.Signal, 1)
@@ -192,7 +203,7 @@ func newShellCmd() *cobra.Command {
 				return err
 			}
 			defer o.stop()
-			cl, err := tunnel.SystemEnv().FindShell(client, o.isMariaDB)
+			cl, err := tunnel.SystemEnv().FindShell(client, o.server())
 			if err != nil {
 				return err
 			}
@@ -219,7 +230,7 @@ func newDumpCmd() *cobra.Command {
 				return err
 			}
 			defer o.stop()
-			cl, err := tunnel.SystemEnv().FindDump(o.isMariaDB)
+			cl, err := tunnel.SystemEnv().FindDump(o.server())
 			if err != nil {
 				return err
 			}

@@ -88,8 +88,12 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 		if err != nil {
 			return c, fmt.Errorf("DB_URL: %w", err)
 		}
-		if s := u.Scheme; s != "mysql" && s != "mariadb" {
-			return c, fmt.Errorf("DB_URL uses %q; omasql only supports MySQL/MariaDB", s)
+		switch u.Scheme {
+		case "mysql", "mariadb":
+		case "postgres", "postgresql", "pgsql":
+			c.Engine = config.Postgres
+		default:
+			return c, fmt.Errorf("DB_URL uses %q; omasql supports MySQL, MariaDB and PostgreSQL", u.Scheme)
 		}
 		c.Host = u.Hostname()
 		if p, _ := strconv.Atoi(u.Port()); p != 0 {
@@ -104,14 +108,23 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 		if db := strings.TrimPrefix(u.Path, "/"); db != "" {
 			c.Database = db
 		}
-	} else if conn := env["DB_CONNECTION"]; conn != "" && conn != "mysql" && conn != "mariadb" {
-		return c, fmt.Errorf("DB_CONNECTION is %q; omasql only supports MySQL/MariaDB", conn)
+	} else {
+		switch conn := env["DB_CONNECTION"]; conn {
+		case "", "mysql", "mariadb":
+		case "pgsql", "postgres", "postgresql":
+			c.Engine = config.Postgres
+		default:
+			return c, fmt.Errorf("DB_CONNECTION is %q; omasql supports MySQL, MariaDB and PostgreSQL", conn)
+		}
 	}
 	if c.Port == 0 {
-		c.Port = 3306
+		c.Port = c.DefaultPort()
 	}
 	if c.User == "" {
 		c.User = "root"
+		if c.IsPostgres() {
+			c.User = "postgres"
+		}
 	}
 
 	switch {
