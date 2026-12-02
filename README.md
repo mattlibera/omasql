@@ -125,3 +125,7 @@ make test-integration   # starts MySQL 8.4 and MariaDB 10.11 containers and runs
 ```
 
 See `SPEC.md` for the design.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

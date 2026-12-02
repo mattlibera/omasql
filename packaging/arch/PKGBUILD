@@ -4,7 +4,7 @@ pkgver=0.r6.1fde08a
 pkgrel=1
 pkgdesc="lazygit-style MySQL/MariaDB/PostgreSQL TUI client for Omarchy"
 arch=('x86_64' 'aarch64')
-license=('unknown')  # TODO: choose a license
+license=('MIT')
 depends=('glibc')
 optdepends=(
   'omarchy: launcher entry, live theming'
@@ -38,4 +38,5 @@ check() {
 package() {
   install -Dm755 "$srcdir/omasql" "$pkgdir/usr/bin/omasql"
   install -Dm644 "$_root/packaging/omasql.desktop" "$pkgdir/usr/share/applications/omasql.desktop"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
