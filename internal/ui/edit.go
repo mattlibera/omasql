@@ -305,6 +305,28 @@ func (m Model) cellMenuItems() []menuItem {
 			return m.openPager()
 		}})
 	}
+	if len(g.cols) > 0 {
+		items = append(items, menuItem{key: "-", label: "Hide column " + g.cols[g.col].Name, act: func(m Model) (Model, tea.Cmd) {
+			if !m.activeGrid().hideColumn() {
+				return m.flashErr("can't hide the last visible column"), nil
+			}
+			return m, nil
+		}})
+		if n := g.hiddenCount(); n > 0 {
+			items = append(items, menuItem{key: "=", label: fmt.Sprintf("Show all columns (%d hidden)", n), act: func(m Model) (Model, tea.Cmd) {
+				m.activeGrid().showColumns()
+				return m, nil
+			}})
+		}
+		label := "Freeze columns through " + g.cols[g.col].Name
+		if g.pref().frozen == g.colPos()+1 {
+			label = "Unfreeze columns"
+		}
+		items = append(items, menuItem{key: "|", label: label, act: func(m Model) (Model, tea.Cmd) {
+			m.activeGrid().toggleFreeze()
+			return m, nil
+		}})
+	}
 	if m.editBlocked() == "" && len(g.rows) > 0 {
 		null := setVal(db.Value{Null: true}, "Set NULL")
 		null.key = m.km.Key(keymap.Grid, "set_null")

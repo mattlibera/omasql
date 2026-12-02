@@ -51,7 +51,8 @@ type grid struct {
 	truncated bool
 	message   string // shown instead of rows (e.g. "3 rows affected")
 
-	where    string // filter bar condition
+	prefs    map[string]*colPrefs // per table, kept across table switches
+	where    string               // filter bar condition
 	sortCol  string
 	sortDesc bool
 
@@ -88,7 +89,7 @@ func (g *grid) setMessage(msg string) {
 func (g *grid) reset(database, table string, approx int64) {
 	same := g.db == database && g.table == table
 	where, sortCol, sortDesc := g.where, g.sortCol, g.sortDesc
-	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit, rangeAnchor: -1}
+	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit, rangeAnchor: -1, prefs: g.prefs}
 	if same { // a refresh keeps the filter and sort
 		g.where, g.sortCol, g.sortDesc = where, sortCol, sortDesc
 	}
@@ -217,13 +218,13 @@ func (g *grid) action(a string) (pageKind, bool) {
 	case "up":
 		g.cur = max(g.cur-1, 0)
 	case "left", "word_prev":
-		g.col = max(g.col-1, 0)
+		g.moveCol(-1)
 	case "right", "word_next":
-		g.col = min(g.col+1, max(0, len(g.cols)-1))
+		g.moveCol(1)
 	case "row_start":
-		g.col = 0
+		g.moveCol(-len(g.cols))
 	case "row_end":
-		g.col = max(0, len(g.cols)-1)
+		g.moveCol(len(g.cols))
 	case "top":
 		if wasG {
 			g.cur = 0
@@ -233,9 +234,9 @@ func (g *grid) action(a string) (pageKind, bool) {
 	case "bottom":
 		g.cur = max(0, n-1)
 	case "scroll_left":
-		g.col = max(g.col-max(1, g.viewCols/2), 0)
+		g.moveCol(-max(1, g.viewCols/2))
 	case "scroll_right":
-		g.col = min(g.col+max(1, g.viewCols/2), max(0, len(g.cols)-1))
+		g.moveCol(max(1, g.viewCols/2))
 	case "screen_down":
 		if n > 0 && g.cur >= n-1 && g.hasNext && !g.static {
 			return pageNext, true
@@ -307,6 +308,9 @@ func (g *grid) status(st theme.Styles) string {
 	if n := g.pending(); n > 0 {
 		parts = append(parts, lipgloss.NewStyle().Foreground(st.P.Yellow).Render(fmt.Sprintf("%d staged", n)))
 	}
+	if n := g.hiddenCount(); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d hidden", n))
+	}
 	if sel := len(g.selectedRows()); sel > 0 {
 		parts = append(parts, fmt.Sprintf("%d selected", sel))
 	}
@@ -332,23 +336,40 @@ func (g *grid) scrollTo(w, bodyH int) {
 	if g.cur >= g.top+bodyH {
 		g.top = g.cur - bodyH + 1
 	}
-	if g.col < g.left {
-		g.left = g.col
+	vis := g.visible()
+	if len(vis) == 0 {
+		return
 	}
-	for g.left < g.col {
-		used := 0
-		for i := g.left; i <= g.col; i++ {
-			used += g.widths[i] + 1
-		}
-		if used <= w {
-			break
-		}
-		g.left++
+	p := g.colPos()
+	fz := g.frozenN(len(vis))
+	avail := w
+	for _, c := range vis[:fz] {
+		avail -= g.widths[c] + 1
 	}
+	g.left = max(g.left, fz)
+	if p >= fz {
+		if p < g.left {
+			g.left = p
+		}
+		for g.left < p {
+			used := 0
+			for _, c := range vis[g.left : p+1] {
+				used += g.widths[c] + 1
+			}
+			if used <= avail {
+				break
+			}
+			g.left++
+		}
+	}
+	g.left = min(g.left, len(vis)-1)
 	g.viewCols = 0
 	w2 := 0
-	for i := g.left; i < len(g.cols) && w2+g.widths[i]+1 <= w; i++ {
-		w2 += g.widths[i] + 1
+	for _, c := range vis[g.left:] {
+		if w2+g.widths[c]+1 > avail {
+			break
+		}
+		w2 += g.widths[c] + 1
 		g.viewCols++
 	}
 }
@@ -371,16 +392,27 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 	g.scrollTo(w, bodyH)
 	var visCols []int
 	used := 0
-	for i := g.left; i < len(g.cols); i++ {
+	vis := g.visible()
+	fz := g.frozenN(len(vis))
+	for k, i := range vis {
+		if k >= fz && k < g.left {
+			continue
+		}
 		if used >= w {
 			break
 		}
 		visCols = append(visCols, i)
 		used += g.widths[i] + 1
 	}
+	frozenEnd := -1 // last frozen column, drawn with a divider
+	if fz > 0 {
+		frozenEnd = vis[fz-1]
+	}
 
+	divider := st.Muted.Render("│")
+	afterFrozen := func(k int) bool { return k > 0 && visCols[k-1] == frozenEnd }
 	var hdr strings.Builder
-	for _, i := range visCols {
+	for k, i := range visCols {
 		name := g.cols[i].Name
 		s := st.Header
 		if g.cols[i].PK {
@@ -390,7 +422,11 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 		if g.cols[i].Name == g.sortCol {
 			name += map[bool]string{false: " ▲", true: " ▼"}[g.sortDesc]
 		}
-		hdr.WriteString(" " + s.Render(fit(name, g.widths[i])))
+		sep := " "
+		if afterFrozen(k) {
+			sep = divider
+		}
+		hdr.WriteString(sep + s.Render(fit(name, g.widths[i])))
 	}
 	out := []string{fit(hdr.String(), w)}
 
@@ -399,7 +435,7 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 	delSt := lipgloss.NewStyle().Foreground(st.P.Red).Strikethrough(true)
 	for r := g.top; r < len(g.rows) && r < g.top+bodyH; r++ {
 		var b strings.Builder
-		for _, i := range visCols {
+		for k, i := range visCols {
 			v := g.cell(r, i)
 			txt := fit(CellText(v), g.widths[i])
 			var cell string
@@ -422,7 +458,11 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 						cell = lipgloss.NewStyle().Background(st.P.Selection).Inherit(pick(g, r, i, editedSt, newSt, delSt)).Render(txt)
 					}
 				}
-				b.WriteString(st.CursorRow.Render(" ") + cell)
+				if afterFrozen(k) {
+					b.WriteString(st.CursorRow.Render("│") + cell)
+				} else {
+					b.WriteString(st.CursorRow.Render(" ") + cell)
+				}
 				continue
 			}
 			marker := " "
@@ -435,6 +475,9 @@ func (g *grid) lines(st theme.Styles, w, h int, focused bool) []string {
 			}
 			if i != visCols[0] {
 				marker = " "
+			}
+			if afterFrozen(k) {
+				marker = divider
 			}
 			b.WriteString(marker + cell)
 		}
@@ -494,3 +537,115 @@ func pick(g *grid, r, i int, edited, added, del lipgloss.Style) lipgloss.Style {
 }
 
 func ansiStrip(s string) string { return ansi.Strip(s) }
+
+// colPrefs are per-table view settings: hidden columns and how many
+// leading visible columns stay frozen on the left.
+type colPrefs struct {
+	hidden map[string]bool
+	frozen int
+}
+
+func (g *grid) pref() *colPrefs {
+	key := g.db + "." + g.table
+	if g.prefs == nil {
+		g.prefs = map[string]*colPrefs{}
+	}
+	p := g.prefs[key]
+	if p == nil {
+		p = &colPrefs{hidden: map[string]bool{}}
+		g.prefs[key] = p
+	}
+	return p
+}
+
+// visible lists the indices of columns that aren't hidden.
+func (g *grid) visible() []int {
+	p := g.pref()
+	out := make([]int, 0, len(g.cols))
+	for i, c := range g.cols {
+		if !p.hidden[c.Name] {
+			out = append(out, i)
+		}
+	}
+	if len(out) == 0 { // never hide everything
+		for i := range g.cols {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (g *grid) frozenN(nvis int) int { return min(g.pref().frozen, max(0, nvis-1)) }
+
+// colPos is the cursor's position among the visible columns, moving the
+// cursor off a hidden column if needed.
+func (g *grid) colPos() int {
+	vis := g.visible()
+	best := 0
+	for k, c := range vis {
+		if c == g.col {
+			return k
+		}
+		if c < g.col {
+			best = k
+		}
+	}
+	if len(vis) > 0 {
+		g.col = vis[best]
+	}
+	return best
+}
+
+func (g *grid) moveCol(d int) {
+	vis := g.visible()
+	if len(vis) == 0 {
+		return
+	}
+	g.col = vis[max(0, min(g.colPos()+d, len(vis)-1))]
+}
+
+func (g *grid) hiddenCount() int {
+	n := 0
+	for _, c := range g.cols {
+		if g.pref().hidden[c.Name] {
+			n++
+		}
+	}
+	return n
+}
+
+// hideColumn hides the cursor column (keeping at least one visible).
+func (g *grid) hideColumn() bool {
+	vis := g.visible()
+	if len(vis) <= 1 || g.col >= len(g.cols) {
+		return false
+	}
+	p := g.colPos()
+	g.pref().hidden[g.cols[g.col].Name] = true
+	if p+1 < len(vis) {
+		g.col = vis[p+1]
+	} else {
+		g.col = vis[p-1]
+	}
+	if fz := g.pref().frozen; p < fz {
+		g.pref().frozen = fz - 1
+	}
+	return true
+}
+
+func (g *grid) showColumns() {
+	g.pref().hidden = map[string]bool{}
+	g.pref().frozen = min(g.pref().frozen, len(g.cols)-1)
+}
+
+// toggleFreeze freezes the visible columns up to and including the cursor,
+// or unfreezes if exactly that is already frozen.
+func (g *grid) toggleFreeze() {
+	n := g.colPos() + 1
+	if g.pref().frozen == n {
+		g.pref().frozen = 0
+	} else {
+		g.pref().frozen = n
+	}
+	g.left = 0
+}

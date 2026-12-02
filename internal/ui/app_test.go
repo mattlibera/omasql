@@ -1193,3 +1193,41 @@ func TestToggleReadOnly(t *testing.T) {
 		t.Fatalf("back to RO:\n%s", d.view())
 	}
 }
+
+func TestHideAndFreezeColumns(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space") // local, users (id, name)
+	g := &d.m.grid
+	// Freeze id, then hide name: id stays, the divider shows, h/l skip hidden.
+	d.keys("x", "|")
+	if g.pref().frozen != 1 || !strings.Contains(d.view(), "│") {
+		t.Fatalf("freeze:\n%s", d.view())
+	}
+	d.keys("l", "x", "-")
+	if g.hiddenCount() != 1 || g.col != 0 || strings.Contains(d.view(), "user 1") || !strings.Contains(d.view(), "1 hidden") {
+		t.Fatalf("hide:\n%s", d.view())
+	}
+	d.keys("l")
+	if g.col != 0 {
+		t.Fatal("l should not land on a hidden column")
+	}
+	// The last visible column can't be hidden.
+	d.keys("x", "-")
+	if g.hiddenCount() != 1 {
+		t.Fatal("hid the last column")
+	}
+	// Settings survive switching tables and coming back.
+	d.keys("esc", "2", "j", "space", "esc", "2", "k", "space")
+	if d.m.grid.hiddenCount() != 1 || d.m.grid.pref().frozen != 1 {
+		t.Fatal("prefs lost across table switch")
+	}
+	d.keys("x", "=")
+	if d.m.grid.hiddenCount() != 0 || !strings.Contains(d.view(), "user 1") {
+		t.Fatal("show all")
+	}
+	d.keys("x", "|")
+	if d.m.grid.pref().frozen != 0 {
+		t.Fatal("second | should unfreeze")
+	}
+}
