@@ -21,12 +21,13 @@ func projectDir(t *testing.T, name, env string) string {
 }
 
 func TestParseEnv(t *testing.T) {
-	dir := projectDir(t, "p", "# c\nAPP_NAME=Shop\nexport DB_HOST=mysql # comment\nDB_PASSWORD='p#ss word'\nDB_DATABASE=\"${APP_NAME}_db\"\nEMPTY=\n")
+	dir := projectDir(t, "p", "# c\nAPP_NAME=Shop\nexport DB_HOST=mysql # comment\nDB_PASSWORD='p#ss word'\nDB_DATABASE=\"${APP_NAME}_db\"\nEMPTY=\nA=omasql$nope\nB='q' # c\nC=\"x\\\"y\" # c\nD=${APP_NAME}$1\n")
 	env, err := ParseEnv(filepath.Join(dir, ".env"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env["DB_HOST"] != "mysql" || env["DB_PASSWORD"] != "p#ss word" || env["DB_DATABASE"] != "Shop_db" || env["EMPTY"] != "" {
+	if env["DB_HOST"] != "mysql" || env["DB_PASSWORD"] != "p#ss word" || env["DB_DATABASE"] != "Shop_db" || env["EMPTY"] != "" ||
+		env["A"] != "omasql$nope" || env["B"] != "q" || env["C"] != `x"y` || env["D"] != "Shop$1" {
 		t.Fatalf("%v", env)
 	}
 }

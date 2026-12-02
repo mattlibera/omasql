@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -93,7 +94,9 @@ func openTunnel(ctx context.Context, id, bind string, port int) (*openedTunnel, 
 }
 
 func (o *openedTunnel) server() tunnel.Server {
-	return tunnel.Server{Postgres: o.c.IsPostgres(), MariaDB: o.isMariaDB}
+	ssl := o.c.SSL
+	return tunnel.Server{Postgres: o.c.IsPostgres(), MariaDB: o.isMariaDB,
+		StrictTLS: ssl == "required" || ssl == "verify-ca" || ssl == "verify-full"}
 }
 
 func newTunnelCmd() *cobra.Command {
@@ -147,6 +150,13 @@ func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader, stdout i
 		}
 		defer os.RemoveAll(dir)
 		f := filepath.Join(dir, "client.cnf")
+		if inv.DefaultsEnv == "" { // a mysql/mariadb option file
+			home, _ := os.UserHomeDir()
+			inv.Defaults = tunnel.WithIncludes(inv.Defaults, tunnel.OptionFiles(home), func(p string) bool {
+				st, err := os.Stat(p)
+				return err == nil && st.Mode().IsRegular()
+			})
+		}
 		if err := os.WriteFile(f, []byte(inv.Defaults), 0o600); err != nil {
 			return err
 		}
@@ -157,19 +167,39 @@ func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader, stdout i
 			inv.Env = append(inv.Env, inv.DefaultsEnv+"="+f)
 		}
 	}
+	// ctrl+c reaches the client through the terminal; omasql ignores it.
+	// SIGHUP/SIGTERM are passed on, and omasql waits for the client so the
+	// deferred cleanup (the password file, the tunnel) still runs.
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
+	signal.Notify(sig, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer signal.Stop(sig)
+	c := exec.Command(inv.Path, inv.Args...)
+	c.Stdin, c.Stdout = stdin, stdout
+	c.Stderr = os.Stderr
+	c.Env = append(os.Environ(), inv.Env...)
+	if err := c.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		for range sig {
+		for {
+			select {
+			case s := <-sig:
+				if s != os.Interrupt {
+					c.Process.Signal(s)
+				}
+			case <-done:
+				return
+			}
 		}
 	}()
-	c := exec.Command(inv.Path, inv.Args...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, os.Stderr
-	c.Env = append(os.Environ(), inv.Env...)
-	err := c.Run()
+	err := c.Wait()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return exitCode(128 + int(ws.Signal()))
+		}
 		return exitCode(ee.ExitCode())
 	}
 	return err
@@ -251,7 +281,7 @@ func newDumpCmd() *cobra.Command {
 				if output == "" {
 					return runClient(o, inv, os.Stdin, os.Stdout)
 				}
-				f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+				f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 				if err != nil {
 					return err
 				}
@@ -261,6 +291,7 @@ func newDumpCmd() *cobra.Command {
 					return err
 				}
 				if err := f.Close(); err != nil {
+					os.Remove(output)
 					return err
 				}
 				fmt.Fprintf(os.Stderr, "dumped to %s (%s)\n", output, fileSize(output))

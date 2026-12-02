@@ -39,21 +39,67 @@ func ParseEnv(path string) (map[string]string, error) {
 			continue
 		}
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		switch {
-		case len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'':
-			v = v[1 : len(v)-1]
-		case len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"':
-			v = strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\n`, "\n").Replace(v[1 : len(v)-1])
-			v = os.Expand(v, func(name string) string { return env[name] })
-		default:
-			if i := strings.Index(v, " #"); i >= 0 {
-				v = strings.TrimSpace(v[:i])
-			}
-			v = os.Expand(v, func(name string) string { return env[name] })
-		}
-		env[k] = v
+		env[k] = envValue(v, env)
 	}
 	return env, sc.Err()
+}
+
+// envValue unquotes a .env value the way Laravel's phpdotenv does: single
+// quotes are literal, double quotes take \" \\ \n escapes, anything after
+// the closing quote (a comment) is dropped, an unquoted value ends at " #",
+// and only ${NAME} expands, so a bare $ in a password survives.
+func envValue(v string, env map[string]string) string {
+	switch {
+	case strings.HasPrefix(v, "'"):
+		if end := strings.IndexByte(v[1:], '\''); end >= 0 {
+			return v[1 : end+1]
+		}
+	case strings.HasPrefix(v, `"`):
+		var b strings.Builder
+		for i := 1; i < len(v); i++ {
+			c := v[i]
+			switch {
+			case c == '\\' && i+1 < len(v):
+				i++
+				switch v[i] {
+				case 'n':
+					b.WriteByte('\n')
+				case '"', '\\':
+					b.WriteByte(v[i])
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(v[i])
+				}
+			case c == '"':
+				return expandBraces(b.String(), env)
+			default:
+				b.WriteByte(c)
+			}
+		}
+	}
+	if i := strings.Index(v, " #"); i >= 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	return expandBraces(v, env)
+}
+
+// expandBraces replaces ${NAME} with env[NAME], leaving other $ alone.
+func expandBraces(s string, env map[string]string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "${")
+		if i < 0 {
+			break
+		}
+		j := strings.IndexByte(s[i:], '}')
+		if j < 0 {
+			break
+		}
+		b.WriteString(s[:i])
+		b.WriteString(env[s[i+2:i+j]])
+		s = s[i+j+1:]
+	}
+	return b.String() + s
 }
 
 func isLocal(h string) bool {

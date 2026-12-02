@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -170,8 +171,35 @@ func promptPassword(c config.Connection) (string, error) {
 		return "", errors.New("password required but there is no terminal to ask on")
 	}
 	defer done()
+	fd := int(tty.Fd())
+	// ReadPassword turns echo off; ctrl+c must not leave it off, and must
+	// cancel even when a command has already claimed SIGINT.
+	if st, err := term.GetState(fd); err == nil {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(sig)
+		type result struct {
+			b   []byte
+			err error
+		}
+		res := make(chan result, 1)
+		fmt.Fprintf(os.Stderr, "password for %s: ", c.DisplayName())
+		go func() {
+			b, err := term.ReadPassword(fd)
+			res <- result{b, err}
+		}()
+		select {
+		case r := <-res:
+			fmt.Fprintln(os.Stderr)
+			return string(r.b), r.err
+		case <-sig:
+			term.Restore(fd, st)
+			fmt.Fprintln(os.Stderr)
+			return "", errors.New("cancelled")
+		}
+	}
 	fmt.Fprintf(os.Stderr, "password for %s: ", c.DisplayName())
-	b, err := term.ReadPassword(int(tty.Fd()))
+	b, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	return string(b), err
 }

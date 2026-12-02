@@ -4,6 +4,8 @@ package sshx
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -116,7 +118,10 @@ func parseHop(hop string, cfg *ssh_config.Config) HostConfig {
 	return h
 }
 
-func (o *Options) defaults() {
+// defaults fills unset options. close releases what it opened (the agent
+// connection) once the handshakes are done.
+func (o *Options) defaults() (close func()) {
+	close = func() {}
 	if o.ConfigPath == "" {
 		o.ConfigPath = filepath.Join(home(), ".ssh", "config")
 	}
@@ -130,9 +135,11 @@ func (o *Options) defaults() {
 		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
 			if c, err := net.Dial("unix", sock); err == nil {
 				o.Agent = agent.NewClient(c)
+				close = func() { c.Close() }
 			}
 		}
 	}
+	return close
 }
 
 func authMethods(h HostConfig, ag agent.Agent) ([]ssh.AuthMethod, error) {
@@ -178,7 +185,44 @@ func authMethods(h HostConfig, ag agent.Agent) ([]ssh.AuthMethod, error) {
 	return methods, nil
 }
 
-func hostKeyCallback(path string) (ssh.HostKeyCallback, error) {
+// knownAlgorithms lists the host key algorithms known_hosts has for addr,
+// so the handshake asks for one we can verify: otherwise Go prefers ECDSA
+// and a host recorded only by its ed25519 key looks like a mismatch.
+func knownAlgorithms(cb ssh.HostKeyCallback, addr string) []string {
+	_, probe, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil
+	}
+	pub, err := ssh.NewPublicKey(probe.Public())
+	if err != nil {
+		return nil
+	}
+	var ke *knownhosts.KeyError
+	if !errors.As(cb(addr, &net.TCPAddr{IP: net.IPv4zero}, pub), &ke) {
+		return nil
+	}
+	var algos []string
+	seen := map[string]bool{}
+	add := func(a ...string) {
+		for _, x := range a {
+			if !seen[x] {
+				seen[x] = true
+				algos = append(algos, x)
+			}
+		}
+	}
+	for _, k := range ke.Want {
+		switch t := k.Key.Type(); t {
+		case ssh.KeyAlgoRSA:
+			add(ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
+		default:
+			add(t)
+		}
+	}
+	return algos
+}
+
+func hostKeyCallback(path string) (verify, raw ssh.HostKeyCallback, err error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
 			_ = os.WriteFile(path, nil, 0o600)
@@ -186,7 +230,7 @@ func hostKeyCallback(path string) (ssh.HostKeyCallback, error) {
 	}
 	cb, err := knownhosts.New(path)
 	if err != nil {
-		return nil, fmt.Errorf("known_hosts: %w", err)
+		return nil, nil, fmt.Errorf("known_hosts: %w", err)
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := cb(hostname, remote, key)
@@ -198,12 +242,12 @@ func hostKeyCallback(path string) (ssh.HostKeyCallback, error) {
 			return fmt.Errorf("HOST KEY MISMATCH for %s (got %s) — refusing to connect", hostname, ssh.FingerprintSHA256(key))
 		}
 		return err
-	}, nil
+	}, cb, nil
 }
 
 // Dial connects to alias, honouring ProxyJump chains.
 func Dial(ctx context.Context, alias string, o Options) (*ssh.Client, error) {
-	o.defaults()
+	defer o.defaults()()
 	cfg := loadConfig(o.ConfigPath)
 	target := ResolveHost(alias, cfg)
 	var chain []HostConfig
@@ -214,18 +258,26 @@ func Dial(ctx context.Context, alias string, o Options) (*ssh.Client, error) {
 	}
 	chain = append(chain, target)
 
-	hkcb, err := hostKeyCallback(o.KnownHostsPath)
+	hkcb, raw, err := hostKeyCallback(o.KnownHostsPath)
 	if err != nil {
 		return nil, err
 	}
 	var client *ssh.Client
+	var hops []*ssh.Client // jump hosts, closed with the final client
+	closeHops := func() {
+		for _, h := range hops {
+			h.Close()
+		}
+	}
 	for _, h := range chain {
 		auth, err := authMethods(h, o.Agent)
 		if err != nil {
+			closeHops()
 			return nil, err
 		}
-		cc := &ssh.ClientConfig{User: h.User, Auth: auth, HostKeyCallback: hkcb, Timeout: o.Timeout}
 		addr := net.JoinHostPort(h.HostName, strconv.Itoa(h.Port))
+		cc := &ssh.ClientConfig{User: h.User, Auth: auth, HostKeyCallback: hkcb, Timeout: o.Timeout,
+			HostKeyAlgorithms: knownAlgorithms(raw, addr)}
 		var conn net.Conn
 		if client == nil {
 			d := net.Dialer{Timeout: o.Timeout}
@@ -234,11 +286,13 @@ func Dial(ctx context.Context, alias string, o Options) (*ssh.Client, error) {
 			conn, err = client.DialContext(ctx, "tcp", addr)
 		}
 		if err != nil {
+			closeHops()
 			return nil, fmt.Errorf("ssh %s: %w", h.Alias, err)
 		}
 		c, chans, reqs, err := ssh.NewClientConn(conn, addr, cc)
 		if err != nil {
 			conn.Close()
+			closeHops()
 			var hk *HostKeyUnknownError
 			if errors.As(err, &hk) {
 				hk.Host = h.Alias
@@ -246,7 +300,13 @@ func Dial(ctx context.Context, alias string, o Options) (*ssh.Client, error) {
 			}
 			return nil, fmt.Errorf("ssh %s: %w", h.Alias, err)
 		}
+		if client != nil {
+			hops = append(hops, client)
+		}
 		client = ssh.NewClient(c, chans, reqs)
+	}
+	if len(hops) > 0 {
+		go func() { client.Wait(); closeHops() }()
 	}
 	go keepalive(client)
 	return client, nil

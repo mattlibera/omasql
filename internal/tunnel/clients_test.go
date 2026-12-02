@@ -38,6 +38,9 @@ func TestFindShellAndFlavor(t *testing.T) {
 	if cl, _ := e.FindShell("mariadb", Server{MariaDB: true}); cl.Flavor != FlavorMariaDB {
 		t.Fatal("prefer wins")
 	}
+	if cl, _ := e.FindShell("", Server{MariaDB: true, StrictTLS: true}); cl.Flavor != FlavorMariaDB {
+		t.Fatal("mycli doesn't get the TLS settings")
+	}
 	e = env(nil)
 	e.HasOmarchy = true
 	if _, err := e.FindShell("", Server{}); !errors.Is(err, ErrNoClient) || !strings.Contains(err.Error(), "omarchy pkg add mariadb-clients") {
@@ -48,7 +51,7 @@ func TestFindShellAndFlavor(t *testing.T) {
 func TestShellInvocation(t *testing.T) {
 	c := config.Connection{User: "app", Database: "shop", SSL: "required", Env: "production"}
 	inv := Shell(Client{Path: "/usr/bin/mysql", Flavor: FlavorMySQL}, c, "127.0.0.1", 4000, `p"w\x`, []string{"--table"})
-	want := []string{"--defaults-extra-file=" + DefaultsPlaceholder, "--host=127.0.0.1", "--port=4000", "--user=app",
+	want := []string{"--defaults-file=" + DefaultsPlaceholder, "--host=127.0.0.1", "--port=4000", "--user=app",
 		"--ssl-mode=REQUIRED", "--init-command=SET SESSION TRANSACTION READ ONLY", "--table", "shop"}
 	if !slices.Equal(inv.Args, want) {
 		t.Fatalf("%q", inv.Args)
@@ -71,7 +74,7 @@ func TestDumpInvocation(t *testing.T) {
 	cl := Client{Path: "/usr/bin/mariadb-dump", Flavor: FlavorMariaDB}
 	c := config.Connection{User: "root", Database: "shop", SSL: "disabled"}
 	inv, err := Dump(cl, c, "127.0.0.1", 1, "pw", []string{"users", "orders"}, []string{"--no-data"})
-	want := []string{"--defaults-extra-file=" + DefaultsPlaceholder, "--host=127.0.0.1", "--port=1", "--user=root",
+	want := []string{"--defaults-file=" + DefaultsPlaceholder, "--host=127.0.0.1", "--port=1", "--user=root",
 		"--skip-ssl", "--single-transaction", "--no-tablespaces", "--no-data", "shop", "users", "orders"}
 	if err != nil || !slices.Equal(inv.Args, want) {
 		t.Fatalf("%q %v", inv.Args, err)
@@ -117,7 +120,7 @@ func TestRestoreInvocation(t *testing.T) {
 		t.Fatalf("%q %q", inv.Args, inv.Env)
 	}
 	cl, _ = e.FindRestore(Server{Postgres: true}, true)
-	if inv := Restore(cl, pg, "h", 1, "pw", []string{"--no-owner"}); cl.Path != "/usr/bin/pg_restore" || slices.Contains(inv.Args, "ON_ERROR_STOP=1") || inv.Args[len(inv.Args)-1] != "--no-owner" {
+	if inv := Restore(cl, pg, "h", 1, "pw", []string{"--no-owner"}); cl.Path != "/usr/bin/pg_restore" || slices.Contains(inv.Args, "ON_ERROR_STOP=1") || !slices.Contains(inv.Args, "--exit-on-error") || inv.Args[len(inv.Args)-1] != "--no-owner" {
 		t.Fatalf("%q", inv.Args)
 	}
 	cl, _ = e.FindRestore(Server{}, false)
@@ -125,5 +128,12 @@ func TestRestoreInvocation(t *testing.T) {
 	inv = Restore(cl, my, "h", 1, "pw", nil)
 	if cl.Flavor != FlavorMariaDB || inv.Args[len(inv.Args)-1] != "app" || slices.ContainsFunc(inv.Args, func(a string) bool { return strings.Contains(a, "READ ONLY") }) {
 		t.Fatalf("%q", inv.Args)
+	}
+}
+
+func TestWithIncludes(t *testing.T) {
+	got := WithIncludes(DefaultsFile("pw"), OptionFiles("/home/u"), func(f string) bool { return f != "/etc/mysql/my.cnf" })
+	if got != "!include /etc/my.cnf\n!include /home/u/.my.cnf\n[client]\npassword=\"pw\"\n" {
+		t.Fatalf("%q", got)
 	}
 }

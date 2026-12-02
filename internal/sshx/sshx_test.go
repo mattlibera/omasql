@@ -2,7 +2,9 @@ package sshx
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -43,7 +45,7 @@ type testServer struct {
 	forwards atomic.Int32
 }
 
-func newTestServer(t *testing.T, clientKey ssh.PublicKey) *testServer {
+func newTestServer(t *testing.T, clientKey ssh.PublicKey, extraHostKeys ...ssh.Signer) *testServer {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	hk, _ := ssh.NewSignerFromKey(priv)
 	cfg := &ssh.ServerConfig{PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
@@ -52,6 +54,9 @@ func newTestServer(t *testing.T, clientKey ssh.PublicKey) *testServer {
 		}
 		return nil, fmt.Errorf("denied")
 	}}
+	for _, k := range extraHostKeys {
+		cfg.AddHostKey(k) // offered too, but not in known_hosts
+	}
 	cfg.AddHostKey(hk)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -165,6 +170,23 @@ func TestDialDirectTCPIP(t *testing.T) {
 	}
 	defer c.Close()
 	roundTrip(t, c, echoServer(t))
+}
+
+// A host with several key types, recorded in known_hosts by only one of
+// them, must not look like a mismatch (Go would otherwise ask for ECDSA).
+func TestDialPartialKnownHosts(t *testing.T) {
+	ag, pub := clientKey(t)
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecSigner, _ := ssh.NewSignerFromKey(ec)
+	s := newTestServer(t, pub, ecSigner)
+	h, p := hostPort(s.addr)
+	f := setup(t, fmt.Sprintf("Host box\n  HostName %s\n  Port %s\n", h, p), s)
+	f.opts.Agent = ag
+	c, err := Dial(context.Background(), "box", f.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
 }
 
 func TestDialUnknownHostKey(t *testing.T) {

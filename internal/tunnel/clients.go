@@ -95,6 +95,9 @@ func (e Env) find(names []string, pg bool) (Client, error) {
 // Server describes what the tunnel reaches.
 type Server struct {
 	Postgres, MariaDB bool
+	// StrictTLS: the connection requires TLS, which omasql passes to
+	// mysql/mariadb but not to mycli, so mycli isn't picked by default.
+	StrictTLS bool
 }
 
 // FindShell picks the interactive client: prefer if given, else mycli/pgcli,
@@ -105,8 +108,12 @@ func (e Env) FindShell(prefer string, s Server) (Client, error) {
 		return e.find([]string{prefer}, s.Postgres)
 	case s.Postgres:
 		return e.find([]string{"pgcli", "psql"}, true)
+	case s.MariaDB && s.StrictTLS:
+		return e.find([]string{"mariadb", "mysql"}, false)
 	case s.MariaDB:
 		return e.find([]string{"mycli", "mariadb", "mysql"}, false)
+	case s.StrictTLS:
+		return e.find([]string{"mysql", "mariadb"}, false)
 	}
 	return e.find([]string{"mycli", "mysql", "mariadb"}, false)
 }
@@ -123,10 +130,29 @@ func (e Env) FindDump(s Server) (Client, error) {
 }
 
 // DefaultsFile is an option file carrying only the password, so it never
-// appears on a command line. Write it 0600 and pass DefaultsArg.
+// appears on a command line. Write it 0600 (see WithIncludes).
 func DefaultsFile(password string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 	return "[client]\npassword=\"" + r.Replace(password) + "\"\n"
+}
+
+// OptionFiles are the files the mysql/mariadb clients read by default.
+func OptionFiles(home string) []string {
+	return []string{"/etc/my.cnf", "/etc/mysql/my.cnf", filepath.Join(home, ".my.cnf")}
+}
+
+// WithIncludes prefixes defaults with !include lines for the option files
+// that exist. The clients get --defaults-file (not --defaults-extra-file,
+// which is read before ~/.my.cnf, so a password there would win), and still
+// see the user's settings, with the connection's password read last.
+func WithIncludes(defaults string, files []string, exists func(string) bool) string {
+	var b strings.Builder
+	for _, f := range files {
+		if exists(f) {
+			b.WriteString("!include " + f + "\n")
+		}
+	}
+	return b.String() + defaults
 }
 
 func sslArgs(f Flavor, ssl string) []string {
@@ -215,8 +241,8 @@ func Shell(cl Client, c config.Connection, host string, port int, password strin
 		}
 		inv.Env = []string{"MYSQL_PWD=" + password}
 	} else {
-		// --defaults-extra-file must be the first option.
-		inv.Args = append([]string{"--defaults-extra-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
+		// --defaults-file must be the first option.
+		inv.Args = append([]string{"--defaults-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
 		inv.Args = append(inv.Args, sslArgs(cl.Flavor, c.SSL)...)
 		if c.IsReadOnly() {
 			inv.Args = append(inv.Args, "--init-command="+readOnlyInit)
@@ -244,7 +270,7 @@ func Dump(cl Client, c config.Connection, host string, port int, password string
 	if c.Database == "" && len(tables) > 0 {
 		return Invocation{}, errors.New("the connection has no database; tables need one")
 	}
-	args := append([]string{"--defaults-extra-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
+	args := append([]string{"--defaults-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
 	args = append(args, sslArgs(cl.Flavor, c.SSL)...)
 	args = append(args, "--single-transaction", "--no-tablespaces")
 	args = append(args, extra...)
@@ -278,11 +304,13 @@ func Restore(cl Client, c config.Connection, host string, port int, password str
 		inv := pgInvocation(cl, c, host, port, password, false)
 		if filepath.Base(cl.Path) == "psql" {
 			inv.Args = append(inv.Args, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null")
+		} else {
+			inv.Args = append(inv.Args, "--exit-on-error")
 		}
 		inv.Args = append(inv.Args, extra...)
 		return inv
 	}
-	args := append([]string{"--defaults-extra-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
+	args := append([]string{"--defaults-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
 	args = append(args, sslArgs(cl.Flavor, c.SSL)...)
 	args = append(args, extra...)
 	if c.Database != "" {
