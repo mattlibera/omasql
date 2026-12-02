@@ -73,7 +73,7 @@ func newRootCmd() *cobra.Command {
 			return runTUI(initial, extra)
 		},
 	}
-	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd(), newTunnelCmd(), newShellCmd(), newDumpCmd(), newRestoreCmd())
+	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd(), newTunnelCmd(), newShellCmd(), newDumpCmd(), newRestoreCmd(), newImportCmd())
 	return root
 }
 

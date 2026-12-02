@@ -10,6 +10,7 @@ import (
 
 	"omasql/internal/db"
 	"omasql/internal/export"
+	"omasql/internal/importer"
 )
 
 func write(t *testing.T, format string, cols []string, rows ...[]db.Value) string {
@@ -76,5 +77,17 @@ func TestOpenDumpSniffs(t *testing.T) {
 	}
 	if b, _ := io.ReadAll(in.r); !strings.HasPrefix(string(b), "PGDMP") {
 		t.Fatalf("%q", b)
+	}
+}
+
+func TestDescribeImport(t *testing.T) {
+	m := importer.Mapping{Columns: []string{"id", "name"}, Fields: []int{0, 2}, Skipped: []string{"field 2"}, Defaulted: []string{"created_at"}}
+	first := []importer.Field{{Text: "1"}, {Text: "x"}, {Null: true}}
+	got := describeImport("u.csv", importFlags{format: "csv", truncate: true}, "shop.users", []string{"ID", "junk", "Name"}, m, first)
+	for _, want := range []string{"Import u.csv (csv) into shop.users", "  id   ← ID  e.g. \"1\"", "  name ← Name  e.g. NULL",
+		"skipped: field 2", "left to defaults: created_at", "will be deleted first"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in\n%s", want, got)
+		}
 	}
 }

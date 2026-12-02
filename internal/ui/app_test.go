@@ -1392,6 +1392,11 @@ func TestDumpRestoreArgs(t *testing.T) {
 	if got := strings.Join(d.m.dumpArgs("/x.sql"), " "); got != "dump local -d app -o /x.sql --pause" {
 		t.Fatal(got)
 	}
+	d.m.ex = exportState{kind: "import", table: "users"}
+	if got := strings.Join(d.m.dumpArgs("/u.csv"), " "); got != "import local users /u.csv -d app --pause" {
+		t.Fatal(got)
+	}
+	d.m.ex = exportState{}
 	// Restoring a missing file is refused before leaving the TUI.
 	d.keys("x", "R")
 	d.m.input.SetValue("/nonexistent/dump.sql")

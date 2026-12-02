@@ -66,6 +66,7 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `K` | view the cell in a pager (JSON pretty-printed) |
 | `x` `E` | export the whole table (with your filter and sort) or query result to a file: CSV, TSV, JSON, JSON lines or SQL INSERTs |
 | `x` `T` / `B` / `R` | dump the table / the database (schema on Postgres) to a file, or restore a dump into it (runs `omasql dump`/`restore` in the terminal) |
+| `x` `I` | import a csv/tsv/jsonl file into the table (runs `omasql import` in the terminal) |
 | `f` / `s` | filter rows (`WHERE`, prefilled from the cell) / sort by column |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
@@ -103,9 +104,12 @@ omasql tunnel <connection>       # forward a local port to it (docker/ssh/socket
 omasql shell <connection>        # mycli, mariadb or mysql over that tunnel; args after -- go to the client
 omasql dump <connection> [tables…] [-o file] [-d db] [-- dump tool args]   # SQL to stdout or a file
 omasql restore <connection> <file|-> [-d db] [-- client args]   # load a dump (.sql, .gz, pg_dump -Fc)
+omasql import <connection> <table> <file|-> [-d db] [--truncate]   # load csv/tsv/jsonl (.gz too) into a table
 ```
 
 `restore` loads with the server's own client (mysql/mariadb, psql, or pg_restore for `pg_dump -Fc` archives), decompresses `.gz`, shows progress, and stops at the first error. It asks before loading: production connections need the database name typed, `--yes` skips the question. For a Postgres dump that replaces existing tables, dump with `-- --clean --if-exists`.
+
+`import` reads what `exec` and the TUI export write: the header row names the columns (matched case-insensitively; table columns missing from the file get their defaults, and a header the table lacks is an error rather than silently dropped), `\N` is NULL (`--null`, `--empty-null`), `0x…` is hex in binary columns, and jsonl keys are columns. `--no-header` with `--columns id,-,name` maps headerless files (`-` skips a field). It shows the mapping and the first row, asks like `restore` does (production needs the table name typed), then inserts everything in one transaction with batched multi-row `INSERT`s, so a bad row leaves the table untouched. `--truncate` empties the table first in the same transaction.
 
 Anywhere a connection id goes, a project directory (`.`) or a `mysql://user@host:port/db` URL works too. Groups from `~/.my.cnf` appear in `[1]` as unsaved connections; `s` saves one. `shell` and `dump` need a client on your PATH (`omarchy pkg add mariadb-clients`, or mycli). The password goes into a temporary 0600 option file, never onto the command line. On read-only connections `shell` starts the session read-only, but `tunnel` can't enforce that, and says so when it starts.
 

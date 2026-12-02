@@ -72,17 +72,20 @@ func openDump(path string) (*dumpInput, error) {
 }
 
 // progress prints "restoring 12.3 MB / 40.0 MB (31%)" to a terminal stderr
-// until stop is called.
-func progress(in *dumpInput) (stop func()) {
+// until stop is called, with a row count when rows is given.
+func progress(in *dumpInput, verb string, rows *atomic.Int64) (stop func()) {
 	if !term.IsTerminal(int(os.Stderr.Fd())) {
 		return func() {}
 	}
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	line := func() string {
-		s := "restoring " + human(in.read.Load())
+		s := verb + " " + human(in.read.Load())
 		if in.size > 0 {
 			s += fmt.Sprintf(" / %s (%d%%)", human(in.size), in.read.Load()*100/in.size)
+		}
+		if rows != nil {
+			s += ", " + plural(rows.Load(), "row")
 		}
 		return s
 	}
@@ -122,24 +125,30 @@ func confirmRestore(c config.Connection, file string) error {
 	if target == "" {
 		target = c.ID
 	}
+	return confirm(c, fmt.Sprintf("Restore %s into %s on %s", file, target, c.DisplayName()), target, "not restored")
+}
+
+// confirm asks question on the terminal: production needs typed entered,
+// anything else a y. refused is the error text for a no.
+func confirm(c config.Connection, question, typed, refused string) error {
 	tty, done, err := ttyIn()
 	if err != nil {
-		return errors.New("restore needs confirmation but there is no terminal; pass --yes")
+		return errors.New("this needs confirmation but there is no terminal; pass --yes")
 	}
 	defer done()
 	rd := bufio.NewReader(tty)
 	if c.Env == "production" {
-		fmt.Fprintf(os.Stderr, "Restore %s into %s on %s (PRODUCTION)?\nType %s to confirm: ", file, target, c.DisplayName(), target)
+		fmt.Fprintf(os.Stderr, "%s (PRODUCTION)?\nType %s to confirm: ", question, typed)
 		ans, _ := rd.ReadString('\n')
-		if strings.TrimSpace(ans) != target {
-			return errors.New("not restored: confirmation did not match")
+		if strings.TrimSpace(ans) != typed {
+			return errors.New(refused + ": confirmation did not match")
 		}
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "Restore %s into %s on %s (%s)? [y/N] ", file, target, c.DisplayName(), c.Env)
+	fmt.Fprintf(os.Stderr, "%s (%s)? [y/N] ", question, c.Env)
 	ans, _ := rd.ReadString('\n')
 	if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
-		return errors.New("not restored")
+		return errors.New(refused)
 	}
 	return nil
 }
@@ -197,7 +206,7 @@ func runRestore(cmd *cobra.Command, args []string, yes bool, database string) er
 	if err != nil {
 		return err
 	}
-	stop := progress(in)
+	stop := progress(in, "restoring", nil)
 	err = runClient(o, tunnel.Restore(cl, o.c, o.host, o.port, o.pw, extra), in.r, os.Stdout)
 	stop()
 	return err
