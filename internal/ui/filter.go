@@ -5,7 +5,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/db"
 	"omasql/internal/keymap"
 )
 
@@ -54,9 +53,9 @@ func (m Model) filterSuggestion() string {
 	}
 	c, v := g.cols[g.col], g.rows[g.cur][g.col]
 	if v.Null {
-		return db.QuoteIdent(c.Name) + " IS NULL"
+		return m.dialect().QuoteIdent(c.Name) + " IS NULL"
 	}
-	return db.QuoteIdent(c.Name) + " = " + db.QuoteLiteral(v)
+	return m.dialect().QuoteIdent(c.Name) + " = " + m.dialect().QuoteLiteral(v)
 }
 
 func (m Model) applyFilter(where string) (Model, tea.Cmd) {

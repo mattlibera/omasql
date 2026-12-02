@@ -35,23 +35,9 @@ type Statement struct {
 	Where   string // human description of the target row
 }
 
-// QuoteLiteral renders a value as a SQL literal, for display only.
-func QuoteLiteral(v Value) string {
-	switch {
-	case v.Default:
-		return "DEFAULT"
-	case v.Null:
-		return "NULL"
-	case v.Binary:
-		return fmt.Sprintf("0x%x", v.Raw)
-	}
-	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", `\n`, "\r", `\r`, "\x00", `\0`)
-	return "'" + r.Replace(string(v.Raw)) + "'"
-}
-
 // BuildChanges turns staged changes into statements: deletes, then updates,
 // then inserts. Rows are matched by primary key only.
-func BuildChanges(database, table string, cols []Column, changes []RowChange) ([]Statement, error) {
+func BuildChanges(d Dialect, database, table string, cols []Column, changes []RowChange) ([]Statement, error) {
 	pkIdx := []int{}
 	for i, c := range cols {
 		if c.PK {
@@ -61,13 +47,15 @@ func BuildChanges(database, table string, cols []Column, changes []RowChange) ([
 	if len(pkIdx) == 0 {
 		return nil, fmt.Errorf("%s has no primary key; rows can't be identified safely", table)
 	}
-	target := QuoteIdent(database) + "." + QuoteIdent(table)
+	target := d.Qualify(database, table)
+	n := 0 // placeholders used so far in the current statement
+	ph := func() string { n++; return d.Placeholder(n) }
 	where := func(pk []Value) (string, string, []any) {
 		var parts, disp []string
 		var args []any
 		for i, ci := range pkIdx {
-			parts = append(parts, QuoteIdent(cols[ci].Name)+" = ?")
-			disp = append(disp, QuoteIdent(cols[ci].Name)+" = "+QuoteLiteral(pk[i]))
+			parts = append(parts, d.QuoteIdent(cols[ci].Name)+" = "+ph())
+			disp = append(disp, d.QuoteIdent(cols[ci].Name)+" = "+d.QuoteLiteral(pk[i]))
 			args = append(args, pk[i].arg())
 		}
 		return strings.Join(parts, " AND "), strings.Join(disp, " AND "), args
@@ -78,13 +66,15 @@ func BuildChanges(database, table string, cols []Column, changes []RowChange) ([
 			if ch.Kind != kind {
 				continue
 			}
+			n = 0
+			lim := d.LimitOne()
 			switch kind {
 			case ChangeDelete:
 				w, wd, args := where(ch.PK)
 				out = append(out, Statement{
-					SQL:     fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT 1", target, w),
+					SQL:     fmt.Sprintf("DELETE FROM %s WHERE %s%s", target, w, lim),
 					Args:    args,
-					Display: fmt.Sprintf("DELETE FROM %s WHERE %s LIMIT 1;", target, wd),
+					Display: fmt.Sprintf("DELETE FROM %s WHERE %s%s;", target, wd, lim),
 					Kind:    kind, Where: wd,
 				})
 			case ChangeUpdate:
@@ -99,35 +89,35 @@ func BuildChanges(database, table string, cols []Column, changes []RowChange) ([
 						continue
 					}
 					if v.Default {
-						sets = append(sets, QuoteIdent(cols[ci].Name)+" = DEFAULT")
+						sets = append(sets, d.QuoteIdent(cols[ci].Name)+" = DEFAULT")
 					} else {
-						sets = append(sets, QuoteIdent(cols[ci].Name)+" = ?")
+						sets = append(sets, d.QuoteIdent(cols[ci].Name)+" = "+ph())
 						args = append(args, v.arg())
 					}
-					disp = append(disp, QuoteIdent(cols[ci].Name)+" = "+QuoteLiteral(v))
+					disp = append(disp, d.QuoteIdent(cols[ci].Name)+" = "+d.QuoteLiteral(v))
 				}
 				w, wd, wargs := where(ch.PK)
 				out = append(out, Statement{
-					SQL:     fmt.Sprintf("UPDATE %s SET %s WHERE %s LIMIT 1", target, strings.Join(sets, ", "), w),
+					SQL:     fmt.Sprintf("UPDATE %s SET %s WHERE %s%s", target, strings.Join(sets, ", "), w, lim),
 					Args:    append(args, wargs...),
-					Display: fmt.Sprintf("UPDATE %s SET %s WHERE %s LIMIT 1;", target, strings.Join(disp, ", "), wd),
+					Display: fmt.Sprintf("UPDATE %s SET %s WHERE %s%s;", target, strings.Join(disp, ", "), wd, lim),
 					Kind:    kind, Where: wd,
 				})
 			case ChangeInsert:
-				var names, ph, disp []string
+				var names, phs, disp []string
 				var args []any
 				for ci := range cols {
 					v, ok := ch.Set[ci]
 					if !ok || v.Default {
 						continue
 					}
-					names = append(names, QuoteIdent(cols[ci].Name))
-					ph = append(ph, "?")
-					disp = append(disp, QuoteLiteral(v))
+					names = append(names, d.QuoteIdent(cols[ci].Name))
+					phs = append(phs, ph())
+					disp = append(disp, d.QuoteLiteral(v))
 					args = append(args, v.arg())
 				}
 				out = append(out, Statement{
-					SQL:     fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", target, strings.Join(names, ", "), strings.Join(ph, ", ")),
+					SQL:     fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", target, strings.Join(names, ", "), strings.Join(phs, ", ")),
 					Args:    args,
 					Display: fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);", target, strings.Join(names, ", "), strings.Join(disp, ", ")),
 					Kind:    kind,

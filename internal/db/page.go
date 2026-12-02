@@ -7,11 +7,6 @@ import (
 	"time"
 )
 
-// QuoteIdent backtick-quotes a MySQL identifier.
-func QuoteIdent(name string) string {
-	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
-}
-
 type Value struct {
 	Null    bool
 	Raw     []byte
@@ -83,13 +78,13 @@ type Page struct {
 	Keyset  bool
 }
 
-func BuildPageQuery(r PageRequest) (string, []any) {
+func BuildPageQuery(d Dialect, r PageRequest) (string, []any) {
 	cols := make([]string, len(r.Columns))
 	for i, c := range r.Columns {
-		cols[i] = QuoteIdent(c.Name)
+		cols[i] = d.QuoteIdent(c.Name)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "SELECT %s FROM %s.%s", strings.Join(cols, ", "), QuoteIdent(r.DB), QuoteIdent(r.Table))
+	fmt.Fprintf(&b, "SELECT %s FROM %s", strings.Join(cols, ", "), d.Qualify(r.DB, r.Table))
 
 	var conds []string
 	var args []any
@@ -100,7 +95,7 @@ func BuildPageQuery(r PageRequest) (string, []any) {
 	key, keyset := KeyColumns(r)
 	qkey := make([]string, len(key))
 	for i, k := range key {
-		qkey[i] = QuoteIdent(k)
+		qkey[i] = d.QuoteIdent(k)
 	}
 	desc := r.Desc
 	if keyset {
@@ -112,8 +107,11 @@ func BuildPageQuery(r PageRequest) (string, []any) {
 			op = map[string]string{">": "<", "<": ">"}[op]
 		}
 		if cursor != nil && !r.Last {
-			ph := strings.TrimSuffix(strings.Repeat("?, ", len(key)), ", ")
-			conds = append(conds, fmt.Sprintf("(%s) %s (%s)", strings.Join(qkey, ", "), op, ph))
+			ph := make([]string, len(key))
+			for i := range ph {
+				ph[i] = d.Placeholder(i + 1)
+			}
+			conds = append(conds, fmt.Sprintf("(%s) %s (%s)", strings.Join(qkey, ", "), op, strings.Join(ph, ", ")))
 			for _, v := range cursor {
 				args = append(args, v.arg())
 			}
@@ -169,7 +167,7 @@ func KeyValues(r PageRequest, row []Value) []Value {
 }
 
 func (s *Session) FetchPage(ctx context.Context, r PageRequest) (Page, error) {
-	q, args := BuildPageQuery(r)
+	q, args := BuildPageQuery(s.info.DialectOf(), r)
 	start := time.Now()
 	rows, err := s.query(ctx, q, args...)
 	if err != nil {

@@ -1071,7 +1071,7 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 		text := ""
 		if m.focus == panelTables {
 			if t, ok := m.selectedTable(); ok {
-				text = "SELECT *\nFROM " + db.QuoteIdent(t.Name) + "\nLIMIT 100;"
+				text = "SELECT *\nFROM " + m.dialect().QuoteIdent(t.Name) + "\nLIMIT 100;"
 			}
 		}
 		m.openQuery(text, "", "")
@@ -1929,4 +1929,12 @@ func placeOver(bg, fg string, w, h int) string {
 		bgLines[row] = left + l + right
 	}
 	return strings.Join(bgLines, "\n")
+}
+
+// dialect is the connected server's SQL flavour (MySQL when not connected).
+func (m Model) dialect() db.Dialect {
+	if m.sess == nil {
+		return db.MySQL
+	}
+	return m.sess.Info().DialectOf()
 }

@@ -180,7 +180,7 @@ func (m Model) reviewCommit() (Model, tea.Cmd, bool) {
 	if g.pending() == 0 {
 		return m.flashErr("nothing staged"), nil, true
 	}
-	stmts, err := db.BuildChanges(g.db, g.table, g.cols, g.changes())
+	stmts, err := db.BuildChanges(m.dialect(), g.db, g.table, g.cols, g.changes())
 	if err != nil {
 		return m.showError(err), nil, true
 	}
@@ -389,7 +389,7 @@ func (m Model) copyItems() []menuItem {
 		copyText("m", what+" as Markdown", func() string { return rowsMarkdown(&gg, rows) }),
 	}
 	if !g.static {
-		items = append(items, copyText("i", what+" as INSERT", func() string { return rowsInsert(&gg, rows) }))
+		items = append(items, copyText("i", what+" as INSERT", func() string { return rowsInsert(m.dialect(), &gg, rows) }))
 	}
 	all := make([]int, len(g.rows))
 	for i := range all {
@@ -467,20 +467,20 @@ func rowsMarkdown(g *grid, rows []int) string {
 	return b.String()
 }
 
-func rowsInsert(g *grid, rows []int) string {
+func rowsInsert(d db.Dialect, g *grid, rows []int) string {
 	var names []string
 	for _, c := range g.cols {
-		names = append(names, db.QuoteIdent(c.Name))
+		names = append(names, d.QuoteIdent(c.Name))
 	}
 	var vals []string
 	for _, r := range rows {
 		var lits []string
 		for c := range g.cols {
-			lits = append(lits, db.QuoteLiteral(g.cell(r, c)))
+			lits = append(lits, d.QuoteLiteral(g.cell(r, c)))
 		}
 		vals = append(vals, "("+strings.Join(lits, ", ")+")")
 	}
-	return fmt.Sprintf("INSERT INTO %s (%s) VALUES\n  %s;", db.QuoteIdent(g.table), strings.Join(names, ", "), strings.Join(vals, ",\n  "))
+	return fmt.Sprintf("INSERT INTO %s (%s) VALUES\n  %s;", d.QuoteIdent(g.table), strings.Join(names, ", "), strings.Join(vals, ",\n  "))
 }
 
 // copyToClipboard uses wl-copy (Wayland/Omarchy) and falls back to OSC 52.

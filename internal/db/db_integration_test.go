@@ -301,7 +301,7 @@ func TestApplyChanges(t *testing.T) {
 		sess.Run(ctx, "TRUNCATE fixture.edit_t")
 		sess.Run(ctx, "INSERT INTO fixture.edit_t (id, name) VALUES (1,'a'),(2,'b'),(3,'c')")
 		cols, _ := sess.Columns(ctx, "fixture", "edit_t")
-		stmts, _ := BuildChanges("fixture", "edit_t", cols, []RowChange{
+		stmts, _ := BuildChanges(MySQL, "fixture", "edit_t", cols, []RowChange{
 			{Kind: ChangeUpdate, PK: []Value{v("1")}, Set: map[int]Value{1: v("a")}}, // same value still matches
 			{Kind: ChangeUpdate, PK: []Value{v("2")}, Set: map[int]Value{1: v("B2"), 2: {Null: true}}},
 			{Kind: ChangeDelete, PK: []Value{v("3")}},
@@ -319,7 +319,7 @@ func TestApplyChanges(t *testing.T) {
 			t.Errorf("%s after apply: %v", s.name, got)
 		}
 		// a vanished row rolls the whole batch back
-		stmts, _ = BuildChanges("fixture", "edit_t", cols, []RowChange{
+		stmts, _ = BuildChanges(MySQL, "fixture", "edit_t", cols, []RowChange{
 			{Kind: ChangeUpdate, PK: []Value{v("1")}, Set: map[int]Value{1: v("changed")}},
 			{Kind: ChangeDelete, PK: []Value{v("99")}},
 		})

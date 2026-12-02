@@ -15,7 +15,7 @@ func TestBuildChanges(t *testing.T) {
 		{Kind: ChangeUpdate, PK: []Value{v("1000"), v("2")}, Set: map[int]Value{2: v("it's"), 3: {Null: true}}},
 		{Kind: ChangeDelete, PK: []Value{v("1001"), v("0")}},
 	}
-	got, err := BuildChanges("f", "order_items", cols, changes)
+	got, err := BuildChanges(MySQL, "f", "order_items", cols, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestBuildChanges(t *testing.T) {
 	if got[2].SQL != "INSERT INTO `f`.`order_items` (`order_id`, `line`, `sku`) VALUES (?, ?, ?)" {
 		t.Errorf("insert: %s", got[2].SQL)
 	}
-	if _, err := BuildChanges("f", "log", []Column{{Name: "msg"}}, changes); err == nil {
+	if _, err := BuildChanges(MySQL, "f", "log", []Column{{Name: "msg"}}, changes); err == nil {
 		t.Error("no-PK table must be refused")
 	}
 }

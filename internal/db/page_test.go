@@ -52,7 +52,7 @@ func TestBuildPageQuery(t *testing.T) {
 			"SELECT `msg` FROM `f`.`log` LIMIT 21 OFFSET 40", nil},
 	}
 	for _, c := range cases {
-		sql, args := BuildPageQuery(c.req)
+		sql, args := BuildPageQuery(MySQL, c.req)
 		if sql != c.sql || !reflect.DeepEqual(args, c.args) {
 			t.Errorf("%s:\n got %s %v\nwant %s %v", c.name, sql, args, c.sql, c.args)
 		}

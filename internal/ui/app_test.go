@@ -831,7 +831,7 @@ func TestSelectionDeleteAndCopyFormats(t *testing.T) {
 	if got := rowsJSON(g, []int{0}); !strings.Contains(got, `"name": null`) || !strings.Contains(got, `"id": "1"`) {
 		t.Fatalf("json: %s", got)
 	}
-	if got := rowsInsert(g, []int{0, 1}); !strings.HasPrefix(got, "INSERT INTO `users` (`id`, `name`) VALUES\n  ('1', NULL),") {
+	if got := rowsInsert(db.MySQL, g, []int{0, 1}); !strings.HasPrefix(got, "INSERT INTO `users` (`id`, `name`) VALUES\n  ('1', NULL),") {
 		t.Fatalf("insert: %s", got)
 	}
 	if got := rowsMarkdown(g, []int{1}); !strings.Contains(got, "| id | name |") {

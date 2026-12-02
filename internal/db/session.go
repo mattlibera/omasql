@@ -124,6 +124,7 @@ func tlsMode(ssl string) string {
 }
 
 type Info struct {
+	Dialect       Dialect // nil means MySQL; use DialectOf
 	ServerVersion string
 	IsMariaDB     bool
 	ReadOnly      bool
@@ -187,7 +188,7 @@ func Open(ctx context.Context, c config.Connection, password string, t Target) (
 		}
 		return nil, err
 	}
-	s := &Session{db: db, target: t, info: Info{ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}, mc: mc}
+	s := &Session{db: db, target: t, info: Info{Dialect: MySQL, ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}, mc: mc}
 	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&s.info.ServerVersion); err != nil {
 		s.Close()
 		return nil, err
