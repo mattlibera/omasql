@@ -20,6 +20,7 @@ import (
 
 	"omasql/internal/config"
 	"omasql/internal/db"
+	"omasql/internal/export"
 	"omasql/internal/docker"
 	"omasql/internal/keymap"
 	"omasql/internal/notify"
@@ -266,7 +267,7 @@ func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, 
 }
 
 func newExecCmd() *cobra.Command {
-	var format, nullText string
+	var format, nullText, table string
 	var yes bool
 	c := &cobra.Command{
 		Use:   "exec <connection-id> [sql]",
@@ -306,10 +307,11 @@ func newExecCmd() *cobra.Command {
 			out := bufio.NewWriterSize(cmd.OutOrStdout(), 64<<10)
 			defer out.Flush()
 			for _, st := range stmts {
-				w, err := newRowWriter(out, format, nullText)
+				w, err := export.New(out, format, nullText)
 				if err != nil {
 					return err
 				}
+				w.SQL(ds.Info().DialectOf(), table)
 				r, err := ds.Stream(ctx, st.Text, w)
 				if err != nil {
 					return err
@@ -325,7 +327,8 @@ func newExecCmd() *cobra.Command {
 			return out.Flush()
 		},
 	}
-	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json | jsonl (rows stream, no size limit)")
+	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json | jsonl | sql (rows stream, no size limit)")
+	c.Flags().StringVar(&table, "table", "export", "table name for -f sql INSERT statements")
 	c.Flags().StringVar(&nullText, "null", `\N`, "how csv/tsv write NULL (table shows NULL, and 'NULL' for the string)")
 	c.Flags().BoolVar(&yes, "yes", false, "allow destructive statements (DROP, TRUNCATE, ALTER, UPDATE/DELETE without WHERE)")
 	return c

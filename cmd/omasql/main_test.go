@@ -9,12 +9,13 @@ import (
 	"testing"
 
 	"omasql/internal/db"
+	"omasql/internal/export"
 )
 
 func write(t *testing.T, format string, cols []string, rows ...[]db.Value) string {
 	t.Helper()
 	var b strings.Builder
-	w, err := newRowWriter(&b, format, `\N`)
+	w, err := export.New(&b, format, `\N`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func TestRowWriterKeepsNullDistinct(t *testing.T) {
 	if got := write(t, "jsonl", []string{"a"}, []db.Value{{Raw: []byte("x")}}); got != "{\"a\": \"x\"}\n" {
 		t.Fatalf("jsonl: %q", got)
 	}
-	if _, err := newRowWriter(nil, "xml", ""); err == nil {
+	if _, err := export.New(nil, "xml", ""); err == nil {
 		t.Fatal("unknown format")
 	}
 }

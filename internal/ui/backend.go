@@ -38,6 +38,8 @@ type Session interface {
 	Release() error
 	// Use sets the database (schema on Postgres) editor queries run in.
 	Use(database string)
+	// Stream runs stmt and hands every row to sink (exports).
+	Stream(ctx context.Context, stmt string, sink db.RowSink) (db.Result, error)
 }
 
 type Backend interface {

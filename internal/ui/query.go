@@ -430,3 +430,11 @@ func (m Model) queryAction(a string) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+// current is the result shown in the results pane, if any.
+func (q *queryState) current() *db.Result {
+	if q.resIdx < 0 || q.resIdx >= len(q.results) {
+		return nil
+	}
+	return &q.results[q.resIdx]
+}

@@ -64,6 +64,7 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `:` / `@` | run a SQL one-liner / command log |
 | `W` | toggle read-only for this session (production asks you to type the database name) |
 | `K` | view the cell in a pager (JSON pretty-printed) |
+| `x` `E` | export the whole table (with your filter and sort) or query result to a file: CSV, TSV, JSON, JSON lines or SQL INSERTs |
 | `f` / `s` | filter rows (`WHERE`, prefilled from the cell) / sort by column |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |

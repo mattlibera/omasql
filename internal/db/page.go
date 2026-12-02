@@ -38,6 +38,8 @@ type PageRequest struct {
 	Before []Value // keyset: rows before these key values
 	Last   bool    // keyset: the final page
 	Offset int     // used when keyset paging isn't possible
+	// All drops the cursor and LIMIT: every matching row, in order (export).
+	All bool
 }
 
 // backwards reports whether the query walks the key backwards.
@@ -106,7 +108,7 @@ func BuildPageQuery(d Dialect, r PageRequest) (string, []any) {
 		if desc {
 			op = map[string]string{">": "<", "<": ">"}[op]
 		}
-		if cursor != nil && !r.Last {
+		if cursor != nil && !r.Last && !r.All {
 			ph := make([]string, len(key))
 			for i := range ph {
 				ph[i] = d.Placeholder(i + 1)
@@ -133,9 +135,11 @@ func BuildPageQuery(d Dialect, r PageRequest) (string, []any) {
 		}
 		b.WriteString(" ORDER BY " + strings.Join(order, ", "))
 	}
-	if keyset {
+	switch {
+	case r.All:
+	case keyset:
 		fmt.Fprintf(&b, " LIMIT %d", r.Limit+1)
-	} else {
+	default:
 		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", r.Limit+1, r.Offset)
 	}
 	return b.String(), args

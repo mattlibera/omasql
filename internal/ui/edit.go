@@ -305,6 +305,9 @@ func (m Model) cellMenuItems() []menuItem {
 			return m.openPager()
 		}})
 	}
+	if mi, ok := m.exportMenuItem(); ok {
+		items = append(items, mi)
+	}
 	if len(g.cols) > 0 {
 		items = append(items, menuItem{key: "-", label: "Hide column " + g.cols[g.col].Name, act: func(m Model) (Model, tea.Cmd) {
 			if !m.activeGrid().hideColumn() {

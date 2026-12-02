@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,7 @@ type fakeSession struct {
 	released  bool
 	readOnly  bool
 	used      string
+	streamed  []string
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -155,6 +158,16 @@ func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, e
 func (f *fakeSession) Close() error   { return nil }
 func (f *fakeSession) Release() error { f.released = true; return nil }
 func (f *fakeSession) Use(db string)  { f.used = db }
+func (f *fakeSession) Stream(ctx context.Context, stmt string, sink db.RowSink) (db.Result, error) {
+	f.streamed = append(f.streamed, stmt)
+	sink.Columns([]string{"id", "name"})
+	for i := 1; i <= f.rows; i++ {
+		if err := sink.Row([]db.Value{{Raw: []byte(fmt.Sprint(i))}, {Raw: []byte(fmt.Sprintf("user %d", i))}}); err != nil {
+			return db.Result{}, err
+		}
+	}
+	return db.Result{HasRows: true}, nil
+}
 
 type fakeBackend struct {
 	containers []docker.Container
@@ -1304,5 +1317,56 @@ func TestWidthsDontShrinkWhilePaging(t *testing.T) {
 	g.apply(pageNext, db.PageRequest{}, db.Page{Rows: [][]db.Value{{{Raw: []byte("x")}}}, Keyset: true})
 	if g.widths[0] != w {
 		t.Fatalf("shrank %d -> %d", w, g.widths[0])
+	}
+}
+
+func TestExportTable(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space") // local, users
+	d.m.grid.where = "id > 1"
+	d.keys("x", "E")
+	if d.m.modal != modalMenu || d.m.menuTitle != "Export as" {
+		t.Fatal("export should offer formats")
+	}
+	d.keys("c")
+	if d.m.modal != modalExportPath || !strings.HasSuffix(d.m.input.Value(), ".csv") || !strings.Contains(d.m.input.Value(), "users-") {
+		t.Fatalf("path: %q", d.m.input.Value())
+	}
+	path := filepath.Join(t.TempDir(), "out", "users.csv")
+	d.m.input.SetValue(path)
+	d.keys("enter")
+	b, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(b), "\n") != 251 || !strings.HasPrefix(string(b), "id,name\n1,user 1\n") {
+		t.Fatalf("file: %v %q", err, string(b)[:min(40, len(b))])
+	}
+	q := be.sess.streamed[len(be.sess.streamed)-1]
+	if !strings.Contains(q, "id > 1") || strings.Contains(q, "LIMIT") {
+		t.Fatalf("query: %s", q)
+	}
+	if !strings.Contains(d.view(), "exported 250 rows") {
+		t.Fatalf("flash:\n%s", d.view())
+	}
+	// The same path again: refused, file untouched.
+	d.keys("x", "E", "c")
+	d.m.input.SetValue(path)
+	d.keys("enter")
+	if d.m.modal != modalError {
+		t.Fatal("existing file should be an error")
+	}
+}
+
+func TestExportQueryResult(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space")
+	runOneLiner(d, "select 1")
+	d.keys("x", "E", "J")
+	path := filepath.Join(t.TempDir(), "r.json")
+	d.m.input.SetValue(path)
+	d.keys("enter")
+	b, _ := os.ReadFile(path)
+	if string(b) != "[\n  {\"n\": \"42\"}\n]\n" || len(be.sess.streamed) != 0 {
+		t.Fatalf("%q streamed=%v", b, be.sess.streamed)
 	}
 }

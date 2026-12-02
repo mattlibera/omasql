@@ -50,6 +50,7 @@ const (
 	modalFilter
 	modalPager
 	modalConfirmWrites
+	modalExportPath
 	modalConfirmSQL
 	modalConfirmDelete
 	modalLog
@@ -141,6 +142,7 @@ type Model struct {
 	// roOverride is set when W flipped read-only away from the config.
 	roOverride bool
 	mouse      bool
+	ex         exportState
 }
 
 type pendingConnect struct {
@@ -393,6 +395,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case readOnlyMsg:
 		return m.onReadOnly(msg)
 
+	case exportDoneMsg:
+		return m.onExportDone(msg)
+
 	case tea.MouseMsg:
 		if !m.mouse {
 			return m, nil
@@ -623,7 +628,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) usesInput() bool {
 	switch m.modal {
-	case modalCommand, modalSaveName, modalCellEdit, modalFilter:
+	case modalCommand, modalSaveName, modalCellEdit, modalFilter, modalExportPath:
 		return true
 	case modalConfirmWrites:
 		return m.writesTarget() != ""
@@ -817,6 +822,10 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
 	if key == "ctrl+c" && m.q.running && m.q.cancel != nil {
 		m.q.cancel()
+		return m, nil
+	}
+	if key == "ctrl+c" && m.ex.cancel != nil {
+		m.ex.cancel()
 		return m, nil
 	}
 	if m.modal != modalNone {
@@ -1371,6 +1380,8 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.pagerKey(key)
 	case modalConfirmWrites:
 		return m.confirmWritesKey(k)
+	case modalExportPath:
+		return m.exportPathKey(k)
 	case modalRecord:
 		switch key {
 		case "j", "down":
@@ -1803,6 +1814,9 @@ func (m Model) overlay(screen string) string {
 	case modalConfirmWrites:
 		title = "Allow writes"
 		lines = m.confirmWritesLines()
+	case modalExportPath:
+		title = "Export " + m.ex.what + " as " + m.ex.format
+		lines = []string{m.input.View(), "", m.st.Muted.Render("enter export · esc cancel · existing files are never overwritten")}
 	case modalSaveName:
 		title = "Save query"
 		lines = []string{m.input.View(), "", m.st.Muted.Render("saved as .sql under ~/.config/omasql/queries/" + m.connID())}
