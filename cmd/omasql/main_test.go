@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -43,5 +47,33 @@ func TestRowWriterKeepsNullDistinct(t *testing.T) {
 	}
 	if _, err := newRowWriter(nil, "xml", ""); err == nil {
 		t.Fatal("unknown format")
+	}
+}
+
+func TestOpenDumpSniffs(t *testing.T) {
+	dir := t.TempDir()
+	plain := dir + "/a.sql"
+	os.WriteFile(plain, []byte("SELECT 1;\n"), 0o600)
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write([]byte("PGDMP\x01\x0e rest"))
+	zw.Close()
+	packed := dir + "/b.dump.gz"
+	os.WriteFile(packed, gz.Bytes(), 0o600)
+
+	in, err := openDump(plain)
+	if err != nil || in.gz || in.custom || in.size != 10 {
+		t.Fatalf("%+v %v", in, err)
+	}
+	b, _ := io.ReadAll(in.r)
+	if string(b) != "SELECT 1;\n" || in.read.Load() != 10 {
+		t.Fatalf("%q %d", b, in.read.Load())
+	}
+	in, err = openDump(packed)
+	if err != nil || !in.gz || !in.custom {
+		t.Fatalf("%+v %v", in, err)
+	}
+	if b, _ := io.ReadAll(in.r); !strings.HasPrefix(string(b), "PGDMP") {
+		t.Fatalf("%q", b)
 	}
 }

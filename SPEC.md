@@ -260,6 +260,7 @@ omasql test <conn>             # connectivity check with transport diagnostics
 omasql exec <conn> "<sql>" [--format table|csv|json|tsv]   # also reads SQL from stdin
 omasql add / edit / rm <conn>  # not built yet: `e` in [1] opens connections.toml
 omasql dump <conn> [tables…]   # wraps mysqldump/mariadb-dump over the same transport
+omasql restore <conn> <file|-> [-d db]   # load a dump (.sql/.gz, pg_dump -Fc) with mysql/psql/pg_restore
 omasql tunnel <conn>           # expose the resolved connection on a local port, print it
 omasql shell <conn>            # hand off to mycli/mariadb CLI over the same transport
 ```

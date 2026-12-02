@@ -72,7 +72,7 @@ func newRootCmd() *cobra.Command {
 			return runTUI(initial, extra)
 		},
 	}
-	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd(), newTunnelCmd(), newShellCmd(), newDumpCmd())
+	root.AddCommand(newTestCmd(), newLsCmd(), newExecCmd(), newTunnelCmd(), newShellCmd(), newDumpCmd(), newRestoreCmd())
 	return root
 }
 
@@ -164,14 +164,28 @@ func newTestCmd() *cobra.Command {
 }
 
 func promptPassword(c config.Connection) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		return "", errors.New("password required but stdin is not a terminal")
+	tty, done, err := ttyIn()
+	if err != nil {
+		return "", errors.New("password required but there is no terminal to ask on")
 	}
+	defer done()
 	fmt.Fprintf(os.Stderr, "password for %s: ", c.DisplayName())
-	b, err := term.ReadPassword(fd)
+	b, err := term.ReadPassword(int(tty.Fd()))
 	fmt.Fprintln(os.Stderr)
 	return string(b), err
+}
+
+// ttyIn is the terminal to ask questions on: stdin, or /dev/tty when stdin
+// carries data (e.g. a dump piped into restore).
+func ttyIn() (*os.File, func(), error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return os.Stdin, func() {}, nil
+	}
+	f, err := os.Open("/dev/tty")
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() { f.Close() }, nil
 }
 
 func newLsCmd() *cobra.Command {

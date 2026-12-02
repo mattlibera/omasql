@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -137,7 +138,7 @@ func newTunnelCmd() *cobra.Command {
 
 // runClient runs inv in the foreground through the tunnel and exits with its
 // status. ctrl+c goes to the client, not to omasql.
-func runClient(o *openedTunnel, inv tunnel.Invocation) error {
+func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader) error {
 	if inv.Defaults != "" {
 		dir, err := os.MkdirTemp("", "omasql-")
 		if err != nil {
@@ -163,7 +164,7 @@ func runClient(o *openedTunnel, inv tunnel.Invocation) error {
 		}
 	}()
 	c := exec.Command(inv.Path, inv.Args...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	c.Stdin, c.Stdout, c.Stderr = stdin, os.Stdout, os.Stderr
 	c.Env = append(os.Environ(), inv.Env...)
 	err := c.Run()
 	var ee *exec.ExitError
@@ -207,7 +208,7 @@ func newShellCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runClient(o, tunnel.Shell(cl, o.c, o.host, o.port, o.pw, extra))
+			return runClient(o, tunnel.Shell(cl, o.c, o.host, o.port, o.pw, extra), os.Stdin)
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "", "client binary (default: mycli, then mariadb/mysql)")
@@ -238,7 +239,7 @@ func newDumpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runClient(o, inv)
+			return runClient(o, inv, os.Stdin)
 		},
 	}
 }

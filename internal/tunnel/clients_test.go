@@ -107,3 +107,23 @@ func TestPostgresClients(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRestoreInvocation(t *testing.T) {
+	e := env(map[string]string{"psql": "", "pg_restore": "", "mariadb": "", "mycli": ""})
+	pg := config.Connection{Engine: config.Postgres, User: "app", Database: "shop", Env: "production"}
+	cl, _ := e.FindRestore(Server{Postgres: true}, false)
+	inv := Restore(cl, pg, "h", 1, "pw", nil)
+	if cl.Path != "/usr/bin/psql" || !slices.Contains(inv.Args, "ON_ERROR_STOP=1") || slices.Contains(inv.Env, "PGOPTIONS=-c default_transaction_read_only=on") {
+		t.Fatalf("%q %q", inv.Args, inv.Env)
+	}
+	cl, _ = e.FindRestore(Server{Postgres: true}, true)
+	if inv := Restore(cl, pg, "h", 1, "pw", []string{"--no-owner"}); cl.Path != "/usr/bin/pg_restore" || slices.Contains(inv.Args, "ON_ERROR_STOP=1") || inv.Args[len(inv.Args)-1] != "--no-owner" {
+		t.Fatalf("%q", inv.Args)
+	}
+	cl, _ = e.FindRestore(Server{}, false)
+	my := config.Connection{User: "root", Database: "app", Env: "production"}
+	inv = Restore(cl, my, "h", 1, "pw", nil)
+	if cl.Flavor != FlavorMariaDB || inv.Args[len(inv.Args)-1] != "app" || slices.ContainsFunc(inv.Args, func(a string) bool { return strings.Contains(a, "READ ONLY") }) {
+		t.Fatalf("%q", inv.Args)
+	}
+}

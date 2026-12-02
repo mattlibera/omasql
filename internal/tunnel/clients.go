@@ -54,7 +54,7 @@ func (e Env) flavor(path string) Flavor {
 	switch {
 	case base == "mycli":
 		return FlavorMycli
-	case base == "psql" || base == "pgcli" || base == "pg_dump":
+	case base == "psql" || base == "pgcli" || base == "pg_dump" || base == "pg_restore":
 		return FlavorPostgres
 	case strings.HasPrefix(base, "mariadb"):
 		return FlavorMariaDB
@@ -254,4 +254,39 @@ func Dump(cl Client, c config.Connection, host string, port int, password string
 		args = append(append(args, c.Database), tables...)
 	}
 	return Invocation{Path: cl.Path, Args: args, Defaults: DefaultsFile(password)}, nil
+}
+
+// FindRestore picks the loader: psql (plain SQL) or pg_restore (custom
+// format) for Postgres, else mariadb/mysql matching the server. mycli and
+// pgcli are interactive, so never used here.
+func (e Env) FindRestore(s Server, customFormat bool) (Client, error) {
+	switch {
+	case s.Postgres && customFormat:
+		return e.find([]string{"pg_restore"}, true)
+	case s.Postgres:
+		return e.find([]string{"psql"}, true)
+	case s.MariaDB:
+		return e.find([]string{"mariadb", "mysql"}, false)
+	}
+	return e.find([]string{"mysql", "mariadb"}, false)
+}
+
+// Restore builds the command that loads a dump from stdin into c, stopping
+// at the first error.
+func Restore(cl Client, c config.Connection, host string, port int, password string, extra []string) Invocation {
+	if cl.Flavor == FlavorPostgres {
+		inv := pgInvocation(cl, c, host, port, password, false)
+		if filepath.Base(cl.Path) == "psql" {
+			inv.Args = append(inv.Args, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-o", "/dev/null")
+		}
+		inv.Args = append(inv.Args, extra...)
+		return inv
+	}
+	args := append([]string{"--defaults-extra-file=" + DefaultsPlaceholder}, connArgs(host, port, c.User)...)
+	args = append(args, sslArgs(cl.Flavor, c.SSL)...)
+	args = append(args, extra...)
+	if c.Database != "" {
+		args = append(args, c.Database)
+	}
+	return Invocation{Path: cl.Path, Args: args, Defaults: DefaultsFile(password)}
 }

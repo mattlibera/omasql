@@ -100,7 +100,10 @@ omasql exec <connection> "sql"   # -f table|csv|tsv|json|jsonl, streamed with no
 omasql tunnel <connection>       # forward a local port to it (docker/ssh/socket); -p to pick the port
 omasql shell <connection>        # mycli, mariadb or mysql over that tunnel; args after -- go to the client
 omasql dump <connection> [tables…] [-- mysqldump args]   # SQL to stdout
+omasql restore <connection> <file|-> [-d db] [-- client args]   # load a dump (.sql, .gz, pg_dump -Fc)
 ```
+
+`restore` loads with the server's own client (mysql/mariadb, psql, or pg_restore for `pg_dump -Fc` archives), decompresses `.gz`, shows progress, and stops at the first error. It asks before loading: production connections need the database name typed, `--yes` skips the question. For a Postgres dump that replaces existing tables, dump with `-- --clean --if-exists`.
 
 Anywhere a connection id goes, a project directory (`.`) or a `mysql://user@host:port/db` URL works too. Groups from `~/.my.cnf` appear in `[1]` as unsaved connections; `s` saves one. `shell` and `dump` need a client on your PATH (`omarchy pkg add mariadb-clients`, or mycli). The password goes into a temporary 0600 option file, never onto the command line. On read-only connections `shell` starts the session read-only, but `tunnel` can't enforce that, and says so when it starts.
 
