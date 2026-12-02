@@ -136,7 +136,11 @@ func runImport(ctx context.Context, args []string, f importFlags) error {
 				return nil, err
 			}
 		}
-		return m.Args(rec)
+		args, err := m.Args(rec)
+		if err != nil {
+			return nil, fmt.Errorf("%s line %d: %w", file, rd.Line, err)
+		}
+		return args, nil
 	}
 	if first == nil {
 		next = func() ([]any, error) { return nil, io.EOF }

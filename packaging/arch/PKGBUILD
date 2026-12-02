@@ -9,6 +9,8 @@ depends=('glibc')
 optdepends=(
   'omarchy: launcher entry, live theming'
   'wl-clipboard: copy to the Wayland clipboard'
+  'mariadb-clients: omasql shell/dump/restore for MySQL and MariaDB'
+  'postgresql-libs: omasql shell/dump/restore for PostgreSQL'
   'docker: connect to databases in containers'
   'gnome-keyring: store passwords in the keyring'
 )
