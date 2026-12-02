@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -281,3 +282,40 @@ const ExampleFile = `# omasql connections. Passwords are never stored here:
 # [connection.ssh]
 # host = "acme-bastion"      # alias from ~/.ssh/config
 `
+
+// Settings are the non-keybinding options in config.toml.
+type Settings struct {
+	// NotifyAfter is how long a query must run before its completion sends a
+	// desktop notification (when omasql isn't focused). 0 disables it.
+	NotifyAfter time.Duration
+}
+
+func DefaultSettings() Settings { return Settings{NotifyAfter: 10 * time.Second} }
+
+func SettingsPath() string { return filepath.Join(Dir(), "config.toml") }
+
+// LoadSettings reads config.toml; a missing file gives the defaults.
+//
+//	[notify]
+//	after_seconds = 10   # 0 turns notifications off
+func LoadSettings(path string) (Settings, error) {
+	s := DefaultSettings()
+	var f struct {
+		Notify struct {
+			AfterSeconds *float64 `toml:"after_seconds"`
+		} `toml:"notify"`
+	}
+	if _, err := toml.DecodeFile(path, &f); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	if a := f.Notify.AfterSeconds; a != nil {
+		if *a < 0 {
+			return s, fmt.Errorf("%s: notify.after_seconds must be >= 0", path)
+		}
+		s.NotifyAfter = time.Duration(*a * float64(time.Second))
+	}
+	return s, nil
+}

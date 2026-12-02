@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, body string) ([]Connection, error) {
@@ -112,5 +113,26 @@ func TestAppendConnection(t *testing.T) {
 	}
 	if err := AppendConnection(p, c, "prompt"); err == nil {
 		t.Fatal("duplicate id should be refused")
+	}
+}
+
+func TestLoadSettings(t *testing.T) {
+	dir := t.TempDir()
+	s, err := LoadSettings(filepath.Join(dir, "missing.toml"))
+	if err != nil || s.NotifyAfter != 10*time.Second {
+		t.Fatal(s, err)
+	}
+	p := filepath.Join(dir, "config.toml")
+	os.WriteFile(p, []byte("[keybinding.universal]\nquit = 'Q'\n[notify]\nafter_seconds = 2.5\n"), 0o600)
+	if s, err = LoadSettings(p); err != nil || s.NotifyAfter != 2500*time.Millisecond {
+		t.Fatal(s, err)
+	}
+	os.WriteFile(p, []byte("[notify]\nafter_seconds = 0\n"), 0o600)
+	if s, _ = LoadSettings(p); s.NotifyAfter != 0 {
+		t.Fatal(s)
+	}
+	os.WriteFile(p, []byte("[notify]\nafter_seconds = -1\n"), 0o600)
+	if _, err = LoadSettings(p); err == nil {
+		t.Fatal("negative should error")
 	}
 }

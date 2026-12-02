@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -14,6 +15,7 @@ import (
 	"omasql/internal/db"
 	"omasql/internal/docker"
 	"omasql/internal/keymap"
+	"omasql/internal/notify"
 	"omasql/internal/secrets"
 	"omasql/internal/theme"
 )
@@ -947,5 +949,83 @@ func TestProjectConnection(t *testing.T) {
 	}
 	if len(d.m.extra) != 0 || d.m.active.ID != "shop" {
 		t.Fatalf("after save: extra=%d active=%s", len(d.m.extra), d.m.active.ID)
+	}
+}
+
+type fakeNotifier struct {
+	addr       string
+	active, ok bool
+	sent       []notify.Note
+}
+
+func (f *fakeNotifier) Window(context.Context) (string, bool, bool) { return f.addr, f.active, f.ok }
+func (f *fakeNotifier) Send(_ context.Context, n notify.Note) error {
+	f.sent = append(f.sent, n)
+	return nil
+}
+
+func notifyDriver(t *testing.T, nf *fakeNotifier, after time.Duration) *driver {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	be := &fakeBackend{conns: conns()}
+	m := New(Options{Backend: be, Keymap: keymap.Defaults(), Palette: theme.ANSI(), Notifier: nf, NotifyAfter: after})
+	d := &driver{t: t, m: m}
+	d.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	d.run(m.loadConns())
+	d.keys("space") // connect local
+	return d
+}
+
+func runOneLiner(d *driver, sql string) {
+	d.keys(":")
+	d.typeText(sql)
+	d.keys("enter")
+}
+
+func TestNotifyWhenUnfocused(t *testing.T) {
+	nf := &fakeNotifier{addr: "0xw", ok: true}
+	d := notifyDriver(t, nf, time.Nanosecond)
+	d.send(tea.BlurMsg{})
+	runOneLiner(d, "select 1")
+	if len(nf.sent) != 1 {
+		t.Fatalf("sent %d", len(nf.sent))
+	}
+	n := nf.sent[0]
+	if n.Title != "Query finished" || n.Failed || n.Window != "0xw" || !strings.Contains(n.Body, "1 rows") || !strings.Contains(n.Body, "select 1") {
+		t.Fatalf("%+v", n)
+	}
+	runOneLiner(d, "update boom set x=1 where 1")
+	if n := nf.sent[1]; n.Title != "Query failed" || !n.Failed || !strings.Contains(n.Body, "syntax error") {
+		t.Fatalf("%+v", n)
+	}
+}
+
+func TestNoNotifyWhenFocusedOrFast(t *testing.T) {
+	// Terminal focus events win over Hyprland's view.
+	nf := &fakeNotifier{ok: true, active: false}
+	d := notifyDriver(t, nf, time.Nanosecond)
+	d.send(tea.FocusMsg{})
+	runOneLiner(d, "select 1")
+	// No focus events: fall back to Hyprland's active window.
+	nf2 := &fakeNotifier{ok: true, active: true}
+	d2 := notifyDriver(t, nf2, time.Nanosecond)
+	runOneLiner(d2, "select 1")
+	// Can't tell at all: stay quiet.
+	nf3 := &fakeNotifier{}
+	d3 := notifyDriver(t, nf3, time.Nanosecond)
+	runOneLiner(d3, "select 1")
+	// Under the threshold.
+	nf4 := &fakeNotifier{ok: true}
+	d4 := notifyDriver(t, nf4, time.Hour)
+	d4.send(tea.BlurMsg{})
+	runOneLiner(d4, "select 1")
+	if len(nf.sent)+len(nf2.sent)+len(nf3.sent)+len(nf4.sent) != 0 {
+		t.Fatal(len(nf.sent), len(nf2.sent), len(nf3.sent), len(nf4.sent))
+	}
+	// Unknown focus but Hyprland says inactive: notify.
+	nf5 := &fakeNotifier{ok: true, active: false}
+	runOneLiner(notifyDriver(t, nf5, time.Nanosecond), "select 1")
+	if len(nf5.sent) != 1 {
+		t.Fatal("hyprland fallback should notify")
 	}
 }

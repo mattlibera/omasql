@@ -22,6 +22,7 @@ import (
 	"omasql/internal/db"
 	"omasql/internal/docker"
 	"omasql/internal/keymap"
+	"omasql/internal/notify"
 	"omasql/internal/project"
 	"omasql/internal/secrets"
 	"omasql/internal/theme"
@@ -92,6 +93,10 @@ func runTUI(initial string, extra []config.Connection) error {
 	if err != nil {
 		return err
 	}
+	settings, err := config.LoadSettings(config.SettingsPath())
+	if err != nil {
+		return err
+	}
 	pal, _ := theme.Load()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -99,6 +104,7 @@ func runTUI(initial string, extra []config.Connection) error {
 	m := ui.New(ui.Options{
 		Backend: ui.NewRealBackend(), Keymap: km, Palette: pal,
 		ThemeUpdates: updates, InitialConnection: initial, Extra: extra,
+		Notifier: notify.NewSystem(), NotifyAfter: settings.NotifyAfter,
 	})
 	_, err = tea.NewProgram(m).Run()
 	return err

@@ -48,6 +48,18 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
 
+## Notifications
+
+A query that runs for 10 seconds or more notifies you when it finishes, if omasql isn't the focused window. On Omarchy, clicking the notification brings omasql back. To change the threshold:
+
+```toml
+# ~/.config/omasql/config.toml
+[notify]
+after_seconds = 30   # 0 turns notifications off
+```
+
+If you run omasql inside tmux, add `set -g focus-events on` to your tmux config so omasql can tell when you've switched away.
+
 ## CLI
 
 ```sh

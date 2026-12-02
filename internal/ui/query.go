@@ -34,6 +34,7 @@ type queryState struct {
 	name, path   string // set when the buffer came from (or was saved to) a file
 	status       string
 	runSeq       int
+	startedAt    time.Time
 	results      []db.Result // one per statement from the last run
 	resIdx       int
 }
@@ -202,6 +203,7 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 func (m Model) execRun(sql string, all bool) (Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.q.running, m.q.cancel = true, cancel
+	m.q.startedAt = time.Now()
 	m.q.runSeq++
 	m.q.res.setMessage(m.st.Muted.Render("running… (ctrl+c to cancel)"))
 	seq, sess, connID := m.q.runSeq, m.sess, m.connID()
@@ -236,6 +238,7 @@ func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	m.q.running, m.q.cancel = false, nil
+	notifyCmd := m.notifyDone(msg, time.Since(m.q.startedAt))
 	m.q.results = msg.results
 	m.q.status = ""
 	switch {
@@ -250,7 +253,7 @@ func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
 	default:
 		m.showResult(len(msg.results) - 1)
 	}
-	return m, m.loadLists()
+	return m, tea.Batch(m.loadLists(), notifyCmd)
 }
 
 // showResult displays result i of the last run.

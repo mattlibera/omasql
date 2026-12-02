@@ -67,6 +67,9 @@ type Options struct {
 	InitialConnection string
 	// Extra connections that aren't in connections.toml (e.g. from `omasql .`).
 	Extra []config.Connection
+	// Notifier and NotifyAfter control long-query notifications (nil/0 = off).
+	Notifier    Notifier
+	NotifyAfter time.Duration
 }
 
 type Model struct {
@@ -124,6 +127,10 @@ type Model struct {
 	pending     *pendingConnect
 	dbPicker    listPanel
 	initialConn string
+
+	notifier    Notifier
+	notifyAfter time.Duration
+	termFocus   int // focusUnknown | focusIn | focusOut
 }
 
 type pendingConnect struct {
@@ -147,6 +154,7 @@ func New(o Options) Model {
 	m := Model{
 		be: o.Backend, km: o.Keymap, st: theme.NewStyles(o.Palette), themes: o.ThemeUpdates,
 		focus: panelConns, lastSide: panelConns, pwInput: ti, input: in, initialConn: o.InitialConnection, extra: o.Extra,
+		notifier: o.Notifier, notifyAfter: o.NotifyAfter,
 		schema: &schemaInfo{columns: map[string][]string{}},
 	}
 	m.q = queryState{ed: newEditor("")}
@@ -370,6 +378,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+
+	case tea.FocusMsg:
+		m.termFocus = focusIn
+		return m, nil
+
+	case tea.BlurMsg:
+		m.termFocus = focusOut
 		return m, nil
 
 	case PaletteMsg:
@@ -1371,6 +1387,7 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m Model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	v.ReportFocus = true
 	v.WindowTitle = "omasql"
 	return v
 }

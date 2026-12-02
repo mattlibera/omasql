@@ -223,7 +223,7 @@ omasql should feel like a sibling of lazygit and lazydocker. If you know lazygit
 - **Packaging:** a `PKGBUILD` (AUR `omasql-bin`), so it can be installed with `yay`.
 - **Launcher:** the package ships a desktop entry that uses `omarchy-launch-or-focus-tui omasql`, so the Super+Space launcher and a keybinding focus an existing window instead of opening another. Suggested binding: `SUPER+SHIFT+D`. It's documented, not installed automatically.
 - **Window class:** `org.omarchy.omasql` (set by `omarchy-launch-tui`), so Hyprland rules (float/size) can target it.
-- **Notifications:** long-running queries (>10s) send a `notify-send` when they finish if the window isn't focused.
+- **Notifications:** a query that runs for 10s or more (`[notify] after_seconds` in `config.toml`, `0` turns it off) sends a notification when it finishes or fails, unless omasql is focused. Cancelled queries don't notify. Focus comes from terminal focus events, which also cover tmux panes. If the terminal doesn't send them, omasql compares Hyprland's active window with its own, found by walking up the process tree. If it can't tell either way, it doesn't notify. On Omarchy the notification goes through `omarchy-notification-send`, and clicking it focuses the omasql window (`hl.dsp.focus`). Elsewhere it uses `notify-send`.
 
 ## 7. Safety
 
