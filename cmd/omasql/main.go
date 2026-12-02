@@ -20,8 +20,8 @@ import (
 
 	"omasql/internal/config"
 	"omasql/internal/db"
-	"omasql/internal/export"
 	"omasql/internal/docker"
+	"omasql/internal/export"
 	"omasql/internal/keymap"
 	"omasql/internal/notify"
 	"omasql/internal/project"

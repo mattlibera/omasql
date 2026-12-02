@@ -398,6 +398,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case exportDoneMsg:
 		return m.onExportDone(msg)
 
+	case dumpDoneMsg:
+		return m.onDumpDone(msg)
+
 	case tea.MouseMsg:
 		if !m.mouse {
 			return m, nil
@@ -1815,7 +1818,7 @@ func (m Model) overlay(screen string) string {
 		title = "Allow writes"
 		lines = m.confirmWritesLines()
 	case modalExportPath:
-		title = "Export " + m.ex.what + " as " + m.ex.format
+		title = m.ex.title()
 		lines = []string{m.input.View(), "", m.st.Muted.Render("enter export · esc cancel · existing files are never overwritten")}
 	case modalSaveName:
 		title = "Save query"

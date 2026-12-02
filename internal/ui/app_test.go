@@ -1370,3 +1370,33 @@ func TestExportQueryResult(t *testing.T) {
 		t.Fatalf("%q streamed=%v", b, be.sess.streamed)
 	}
 }
+
+func TestDumpRestoreArgs(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space") // local, users in database app
+	d.keys("x", "T")
+	if d.m.modal != modalExportPath || !strings.Contains(d.m.input.Value(), "app-users-") || !strings.HasSuffix(d.m.input.Value(), ".sql") {
+		t.Fatalf("%d %q", d.m.modal, d.m.input.Value())
+	}
+	got := strings.Join(d.m.dumpArgs("/x.sql"), " ")
+	if got != "dump local -d app users -o /x.sql --pause" {
+		t.Fatal(got)
+	}
+	d.keys("esc")
+	d.m.ex.kind = "restore"
+	if got := strings.Join(d.m.dumpArgs("/x.sql"), " "); got != "restore local /x.sql -d app --pause" {
+		t.Fatal(got)
+	}
+	d.m.ex.kind = "dump-db"
+	if got := strings.Join(d.m.dumpArgs("/x.sql"), " "); got != "dump local -d app -o /x.sql --pause" {
+		t.Fatal(got)
+	}
+	// Restoring a missing file is refused before leaving the TUI.
+	d.keys("x", "R")
+	d.m.input.SetValue("/nonexistent/dump.sql")
+	d.keys("enter")
+	if !strings.Contains(d.view(), "no such file") {
+		t.Fatalf("%s", d.view())
+	}
+}

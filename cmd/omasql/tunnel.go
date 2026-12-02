@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -138,7 +139,7 @@ func newTunnelCmd() *cobra.Command {
 
 // runClient runs inv in the foreground through the tunnel and exits with its
 // status. ctrl+c goes to the client, not to omasql.
-func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader) error {
+func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader, stdout io.Writer) error {
 	if inv.Defaults != "" {
 		dir, err := os.MkdirTemp("", "omasql-")
 		if err != nil {
@@ -164,7 +165,7 @@ func runClient(o *openedTunnel, inv tunnel.Invocation, stdin io.Reader) error {
 		}
 	}()
 	c := exec.Command(inv.Path, inv.Args...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, os.Stdout, os.Stderr
+	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, os.Stderr
 	c.Env = append(os.Environ(), inv.Env...)
 	err := c.Run()
 	var ee *exec.ExitError
@@ -208,7 +209,7 @@ func newShellCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runClient(o, tunnel.Shell(cl, o.c, o.host, o.port, o.pw, extra), os.Stdin)
+			return runClient(o, tunnel.Shell(cl, o.c, o.host, o.port, o.pw, extra), os.Stdin, os.Stdout)
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "", "client binary (default: mycli, then mariadb/mysql)")
@@ -216,30 +217,95 @@ func newShellCmd() *cobra.Command {
 }
 
 func newDumpCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "dump <connection-id | project-dir> [tables…] [-- mysqldump args]",
-		Short: "Run mysqldump/mariadb-dump over the connection's transport (SQL to stdout)",
-		Args:  cobra.MinimumNArgs(1),
+	var database, output string
+	var pause bool
+	cmd := &cobra.Command{
+		Use:   "dump <connection-id | project-dir> [tables…] [-- dump tool args]",
+		Short: "Run mysqldump/mariadb-dump/pg_dump over the connection's transport",
+		Long: "Writes SQL to stdout, or to --output (never overwriting; removed if the dump fails).\n" +
+			"Postgres tables can be schema-qualified (public.users); -- -n <schema> dumps a schema.",
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			own, extra := splitDash(cmd, args)
-			if len(own) < 1 {
-				return errors.New("dump needs a connection")
-			}
-			ctx := cmd.Context()
-			o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
-			if err != nil {
-				return err
-			}
-			defer o.stop()
-			cl, err := tunnel.SystemEnv().FindDump(o.server())
-			if err != nil {
-				return err
-			}
-			inv, err := tunnel.Dump(cl, o.c, o.host, o.port, o.pw, own[1:], extra)
-			if err != nil {
-				return err
-			}
-			return runClient(o, inv, os.Stdin)
+			return pauseAfter(pause, func() error {
+				own, extra := splitDash(cmd, args)
+				if len(own) < 1 {
+					return errors.New("dump needs a connection")
+				}
+				ctx := cmd.Context()
+				o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
+				if err != nil {
+					return err
+				}
+				defer o.stop()
+				if database != "" {
+					o.c.Database = database
+				}
+				cl, err := tunnel.SystemEnv().FindDump(o.server())
+				if err != nil {
+					return err
+				}
+				inv, err := tunnel.Dump(cl, o.c, o.host, o.port, o.pw, own[1:], extra)
+				if err != nil {
+					return err
+				}
+				if output == "" {
+					return runClient(o, inv, os.Stdin, os.Stdout)
+				}
+				f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+				if err != nil {
+					return err
+				}
+				if err := runClient(o, inv, os.Stdin, f); err != nil {
+					f.Close()
+					os.Remove(output)
+					return err
+				}
+				if err := f.Close(); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "dumped to %s (%s)\n", output, fileSize(output))
+				return nil
+			})
 		},
 	}
+	cmd.Flags().StringVarP(&database, "database", "d", "", "dump this database instead of the connection's")
+	cmd.Flags().StringVarP(&output, "output", "o", "", "write to this file instead of stdout (never overwrites)")
+	cmd.Flags().BoolVar(&pause, "pause", false, "wait for enter before exiting (used by the TUI)")
+	cmd.Flags().MarkHidden("pause")
+	return cmd
+}
+
+func fileSize(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "?"
+	}
+	return human(st.Size())
+}
+
+// pauseAfter runs fn and, when pause is set, shows the outcome and waits for
+// enter so the TUI's terminal handoff doesn't swallow it.
+func pauseAfter(pause bool, fn func() error) error {
+	err := fn()
+	if !pause {
+		return err
+	}
+	var ec exitCode
+	switch {
+	case err == nil:
+		fmt.Fprint(os.Stderr, "\ndone")
+	case errors.As(err, &ec):
+		fmt.Fprintf(os.Stderr, "\nfailed (exit status %d)", int(ec))
+	default:
+		fmt.Fprintf(os.Stderr, "\nError: %v", err)
+	}
+	fmt.Fprint(os.Stderr, " — press enter to return ")
+	if tty, done, terr := ttyIn(); terr == nil {
+		bufio.NewReader(tty).ReadString('\n')
+		done()
+	}
+	if err != nil && !errors.As(err, &ec) {
+		return exitCode(1) // already shown
+	}
+	return err
 }

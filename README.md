@@ -65,6 +65,7 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `W` | toggle read-only for this session (production asks you to type the database name) |
 | `K` | view the cell in a pager (JSON pretty-printed) |
 | `x` `E` | export the whole table (with your filter and sort) or query result to a file: CSV, TSV, JSON, JSON lines or SQL INSERTs |
+| `x` `T` / `B` / `R` | dump the table / the database (schema on Postgres) to a file, or restore a dump into it (runs `omasql dump`/`restore` in the terminal) |
 | `f` / `s` | filter rows (`WHERE`, prefilled from the cell) / sort by column |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
@@ -100,7 +101,7 @@ omasql test <connection>         # check a connection
 omasql exec <connection> "sql"   # -f table|csv|tsv|json|jsonl, streamed with no row limit (csv/tsv write NULL as \N, --null to change); --yes for destructive SQL
 omasql tunnel <connection>       # forward a local port to it (docker/ssh/socket); -p to pick the port
 omasql shell <connection>        # mycli, mariadb or mysql over that tunnel; args after -- go to the client
-omasql dump <connection> [tables…] [-- mysqldump args]   # SQL to stdout
+omasql dump <connection> [tables…] [-o file] [-d db] [-- dump tool args]   # SQL to stdout or a file
 omasql restore <connection> <file|-> [-d db] [-- client args]   # load a dump (.sql, .gz, pg_dump -Fc)
 ```
 

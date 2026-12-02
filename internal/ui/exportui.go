@@ -19,6 +19,7 @@ import (
 
 // exportState tracks the export being set up or running.
 type exportState struct {
+	kind   string // "export", "dump-table", "dump-db" or "restore"
 	what   string // "users" or "query result", for titles
 	format string
 	// source: a query to stream, or rows already in memory.
@@ -69,7 +70,7 @@ func (m Model) startExportPath(format string) (Model, tea.Cmd) {
 		return m.flashErr("an export is already running"), nil
 	}
 	g := m.activeGrid()
-	ex := exportState{format: format, table: g.table}
+	ex := exportState{kind: "export", format: format, table: g.table}
 	if !g.static {
 		req, ok := g.request(pageFirst)
 		if !ok {
@@ -137,6 +138,9 @@ func (m Model) exportPathKey(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		path := expandHome(strings.TrimSpace(m.input.Value()))
 		if path == "" {
 			return m, nil
+		}
+		if m.ex.kind != "export" {
+			return m.runDumpRestore(path)
 		}
 		return m.runExport(path)
 	}

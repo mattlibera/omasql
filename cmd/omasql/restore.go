@@ -145,7 +145,7 @@ func confirmRestore(c config.Connection, file string) error {
 }
 
 func newRestoreCmd() *cobra.Command {
-	var yes bool
+	var yes, pause bool
 	var database string
 	cmd := &cobra.Command{
 		Use:   "restore <connection-id | project-dir> <file | -> [-- client args]",
@@ -156,43 +156,49 @@ func newRestoreCmd() *cobra.Command {
 			"name typed; --yes skips the question.",
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			own, extra := splitDash(cmd, args)
-			if len(own) != 2 {
-				return errors.New("restore takes a connection and a file (- for stdin)")
-			}
-			in, err := openDump(own[1])
-			if err != nil {
-				return err
-			}
-			defer in.close()
-			ctx := cmd.Context()
-			o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
-			if err != nil {
-				return err
-			}
-			defer o.stop()
-			if database != "" {
-				o.c.Database = database
-			}
-			if in.custom && !o.c.IsPostgres() {
-				return errors.New("this is a pg_dump custom-format archive; the connection is MySQL")
-			}
-			if !yes {
-				if err := confirmRestore(o.c, own[1]); err != nil {
-					return err
-				}
-			}
-			cl, err := tunnel.SystemEnv().FindRestore(o.server(), in.custom)
-			if err != nil {
-				return err
-			}
-			stop := progress(in)
-			err = runClient(o, tunnel.Restore(cl, o.c, o.host, o.port, o.pw, extra), in.r)
-			stop()
-			return err
+			return pauseAfter(pause, func() error { return runRestore(cmd, args, yes, database) })
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
 	cmd.Flags().StringVarP(&database, "database", "d", "", "load into this database instead of the connection's")
+	cmd.Flags().BoolVar(&pause, "pause", false, "wait for enter before exiting (used by the TUI)")
+	cmd.Flags().MarkHidden("pause")
 	return cmd
+}
+
+func runRestore(cmd *cobra.Command, args []string, yes bool, database string) error {
+	own, extra := splitDash(cmd, args)
+	if len(own) != 2 {
+		return errors.New("restore takes a connection and a file (- for stdin)")
+	}
+	in, err := openDump(own[1])
+	if err != nil {
+		return err
+	}
+	defer in.close()
+	ctx := cmd.Context()
+	o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
+	if err != nil {
+		return err
+	}
+	defer o.stop()
+	if database != "" {
+		o.c.Database = database
+	}
+	if in.custom && !o.c.IsPostgres() {
+		return errors.New("this is a pg_dump custom-format archive; the connection is MySQL")
+	}
+	if !yes {
+		if err := confirmRestore(o.c, own[1]); err != nil {
+			return err
+		}
+	}
+	cl, err := tunnel.SystemEnv().FindRestore(o.server(), in.custom)
+	if err != nil {
+		return err
+	}
+	stop := progress(in)
+	err = runClient(o, tunnel.Restore(cl, o.c, o.host, o.port, o.pw, extra), in.r, os.Stdout)
+	stop()
+	return err
 }
