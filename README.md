@@ -1,13 +1,17 @@
 # omasql
 
-A lazygit-style MySQL/MariaDB client for the terminal, built for [Omarchy](https://omarchy.org): numbered panels, vim keys, and colours that follow the Omarchy theme live.
+A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal, built for [Omarchy](https://omarchy.org): numbered panels, vim keys, and colours that follow the Omarchy theme live.
 
 ## Install
+
+Needs Go 1.27+ to build (`omarchy pkg add go`, or `omarchy install dev-env go`).
 
 ```sh
 make install     # ~/.local/bin/omasql + launcher entry (no root)
 make package     # or build and install an Arch package with makepkg
 ```
+
+Optional: `omarchy pkg add mariadb-clients` (or mycli) and `postgresql-libs` (or pgcli) for `shell`, `dump` and `restore`. Browsing, editing, `exec`, export and `import` need no client tools.
 
 The launcher entry opens omasql with `omarchy-launch-or-focus-tui`, so it reuses an open window. Its window class is `org.omarchy.omasql` if you want a Hyprland rule for it, or a keybinding like:
 

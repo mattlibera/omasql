@@ -1,4 +1,4 @@
-// Package db opens MySQL/MariaDB sessions over any transport and reads schema and rows.
+// Package db opens MySQL/MariaDB/Postgres sessions over any transport and reads schema and rows.
 package db
 
 import (

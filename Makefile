@@ -7,7 +7,7 @@ build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/omasql ./cmd/omasql
 
 test:
-	go test ./...
+	go test ./cmd/... ./internal/...
 
 testdb-up:
 	scripts/testdb.sh up
@@ -16,7 +16,7 @@ testdb-down:
 	scripts/testdb.sh down
 
 test-integration: testdb-up
-	go test -tags integration ./...
+	go test -tags integration ./cmd/... ./internal/...
 
 # Per-user install (no root): binary in ~/.local/bin, launcher entry in ~/.local/share/applications.
 install: build

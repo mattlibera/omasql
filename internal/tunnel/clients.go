@@ -77,7 +77,7 @@ func (e Env) installHint(pg bool) string {
 }
 
 // ErrNoClient means none of the candidate binaries is installed.
-var ErrNoClient = errors.New("no MySQL client found")
+var ErrNoClient = errors.New("no database client found")
 
 func (e Env) find(names []string, pg bool) (Client, error) {
 	for _, n := range names {

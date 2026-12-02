@@ -45,8 +45,8 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "omasql [connection-id | project-dir | mysql://url]",
-		Short:         "A lazygit-style MySQL/MariaDB client for the terminal",
+		Use:           "omasql [connection-id | project-dir | mysql:// or postgres:// url]",
+		Short:         "A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal",
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,

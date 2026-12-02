@@ -2,7 +2,7 @@
 pkgname=omasql
 pkgver=0.r6.1fde08a
 pkgrel=1
-pkgdesc="lazygit-style MySQL/MariaDB TUI client for Omarchy"
+pkgdesc="lazygit-style MySQL/MariaDB/PostgreSQL TUI client for Omarchy"
 arch=('x86_64' 'aarch64')
 license=('unknown')  # TODO: choose a license
 depends=('glibc')
@@ -30,7 +30,7 @@ build() {
 
 check() {
   cd "$_root"
-  go test ./...
+  go test ./cmd/... ./internal/...
 }
 
 package() {
