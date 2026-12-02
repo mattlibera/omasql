@@ -1,8 +1,8 @@
 package main
 
 import (
+	"bufio"
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,7 +269,7 @@ func newExecCmd() *cobra.Command {
 				}
 				src = string(b)
 			}
-			stmts := db.SplitStatements(src)
+			stmts := db.Split(dialectFor(cmd.Context(), args[0]), src)
 			if len(stmts) == 0 {
 				return errors.New("no SQL given")
 			}
@@ -285,9 +285,18 @@ func newExecCmd() *cobra.Command {
 				return err
 			}
 			defer s.Close()
-			out := cmd.OutOrStdout()
+			ds, ok := s.(*db.Session)
+			if !ok {
+				return errors.New("unsupported session")
+			}
+			out := bufio.NewWriterSize(cmd.OutOrStdout(), 64<<10)
+			defer out.Flush()
 			for _, st := range stmts {
-				r, err := s.Run(ctx, st.Text)
+				w, err := newRowWriter(out, format, nullText)
+				if err != nil {
+					return err
+				}
+				r, err := ds.Stream(ctx, st.Text, w)
 				if err != nil {
 					return err
 				}
@@ -295,81 +304,15 @@ func newExecCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%d rows affected\n", r.Affected)
 					continue
 				}
-				if err := writeResult(out, format, nullText, r); err != nil {
+				if err := w.End(); err != nil {
 					return err
 				}
-				if r.Truncated {
-					fmt.Fprintf(cmd.ErrOrStderr(), "warning: output limited to %d rows\n", db.MaxResultRows)
-				}
 			}
-			return nil
+			return out.Flush()
 		},
 	}
-	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json")
+	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json | jsonl (rows stream, no size limit)")
 	c.Flags().StringVar(&nullText, "null", `\N`, "how csv/tsv write NULL (table shows NULL, and 'NULL' for the string)")
 	c.Flags().BoolVar(&yes, "yes", false, "allow destructive statements (DROP, TRUNCATE, ALTER, UPDATE/DELETE without WHERE)")
 	return c
-}
-
-// writeResult prints r. NULL must stay distinguishable from the string
-// 'NULL': csv/tsv write nullText (default \N, as LOAD DATA reads it) and the
-// table quotes a literal 'NULL' string.
-func writeResult(w io.Writer, format, nullText string, r db.Result) error {
-	cell := func(v db.Value) string {
-		if v.Null {
-			return nullText
-		}
-		if v.Binary {
-			return fmt.Sprintf("0x%x", v.Raw)
-		}
-		return string(v.Raw)
-	}
-	switch format {
-	case "json":
-		rows := make([]map[string]any, 0, len(r.Rows))
-		for _, row := range r.Rows {
-			m := map[string]any{}
-			for i, v := range row {
-				if v.Null {
-					m[r.Columns[i]] = nil
-				} else {
-					m[r.Columns[i]] = cell(v)
-				}
-			}
-			rows = append(rows, m)
-		}
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(rows)
-	case "csv", "tsv":
-		cw := csv.NewWriter(w)
-		if format == "tsv" {
-			cw.Comma = '\t'
-		}
-		cw.Write(r.Columns)
-		for _, row := range r.Rows {
-			rec := make([]string, len(row))
-			for i, v := range row {
-				rec[i] = cell(v)
-			}
-			cw.Write(rec)
-		}
-		cw.Flush()
-		return cw.Error()
-	case "table":
-		tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, strings.Join(r.Columns, "\t"))
-		for _, row := range r.Rows {
-			rec := make([]string, len(row))
-			for i, v := range row {
-				rec[i] = ui.CellText(v)
-				if !v.Null && !v.Binary && strings.EqualFold(string(v.Raw), "null") {
-					rec[i] = "'" + string(v.Raw) + "'"
-				}
-			}
-			fmt.Fprintln(tw, strings.Join(rec, "\t"))
-		}
-		return tw.Flush()
-	}
-	return fmt.Errorf("unknown format %q", format)
 }

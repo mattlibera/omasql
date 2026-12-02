@@ -31,13 +31,46 @@ type Result struct {
 // KILL QUERY for that connection so the server stops work too.
 func (s *Session) Run(ctx context.Context, stmt string) (Result, error) {
 	start := time.Now()
-	res, err := s.run(ctx, stmt)
+	res, err := s.run(ctx, stmt, nil)
 	res.SQL, res.Took = stmt, time.Since(start)
 	s.log.add(stmt, res.Took, err)
 	return res, err
 }
 
-func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
+// RowSink receives a streamed result: the column names once, then rows.
+type RowSink interface {
+	Columns(names []string) error
+	Row(row []Value) error
+}
+
+// Stream is Run without the in-memory row cap: rows go to sink as they
+// arrive. The returned Result carries no rows (HasRows says whether there
+// was a result set).
+func (s *Session) Stream(ctx context.Context, stmt string, sink RowSink) (Result, error) {
+	start := time.Now()
+	res, err := s.run(ctx, stmt, sink)
+	res.SQL, res.Took = stmt, time.Since(start)
+	s.log.add(stmt, res.Took, err)
+	return res, err
+}
+
+func (s *Session) run(ctx context.Context, stmt string, sink RowSink) (Result, error) {
+	// A sink that fails (e.g. a closed pipe) stops the query server-side
+	// too, instead of draining the rest of the result.
+	ctx, stopQuery := context.WithCancel(ctx)
+	defer stopQuery()
+	var sinkErr error
+	if sink != nil {
+		inner := sink
+		sink = sinkFunc{inner.Columns, func(row []Value) error {
+			if err := inner.Row(row); err != nil {
+				sinkErr = err
+				stopQuery()
+				return err
+			}
+			return nil
+		}}
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return Result{}, err
@@ -83,8 +116,17 @@ func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
 		rows, err := conn.QueryContext(bg, stmt)
 		if err == nil {
 			res.HasRows = true
-			res.Columns, res.Rows, res.Truncated, err = s.scanLimited(rows, MaxResultRows)
+			if sink == nil {
+				res.Columns, res.Rows, res.Truncated, err = s.scanLimited(rows, MaxResultRows)
+			} else if res.Columns, err = rows.Columns(); err == nil {
+				if err = sink.Columns(res.Columns); err == nil {
+					_, err = s.scanEach(rows, sink.Row)
+				}
+			}
 			rows.Close()
+		}
+		if sinkErr != nil {
+			return res, sinkErr
 		}
 		if err != nil {
 			return res, cancelErr(err, &mu, &killed)
@@ -169,3 +211,11 @@ func (s *Session) Log() []LogEntry {
 	defer s.log.mu.Unlock()
 	return append([]LogEntry(nil), s.log.entries...)
 }
+
+type sinkFunc struct {
+	cols func([]string) error
+	row  func([]Value) error
+}
+
+func (f sinkFunc) Columns(n []string) error { return f.cols(n) }
+func (f sinkFunc) Row(r []Value) error      { return f.row(r) }

@@ -7,21 +7,41 @@ import (
 	"omasql/internal/db"
 )
 
-func TestWriteResultKeepsNullDistinct(t *testing.T) {
-	r := db.Result{Columns: []string{"a", "b"}, Rows: [][]db.Value{{{Null: true}, {Raw: []byte("NULL")}}}}
+func write(t *testing.T, format string, cols []string, rows ...[]db.Value) string {
+	t.Helper()
 	var b strings.Builder
-	writeResult(&b, "table", `\N`, r)
-	if !strings.Contains(b.String(), "NULL  'NULL'") {
-		t.Fatalf("table: %q", b.String())
+	w, err := newRowWriter(&b, format, `\N`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	b.Reset()
-	writeResult(&b, "csv", `\N`, r)
-	if b.String() != "a,b\n\\N,NULL\n" {
-		t.Fatalf("csv: %q", b.String())
+	w.Columns(cols)
+	for _, r := range rows {
+		if err := w.Row(r); err != nil {
+			t.Fatal(err)
+		}
 	}
-	b.Reset()
-	writeResult(&b, "json", `\N`, r)
-	if !strings.Contains(b.String(), `"a": null`) || !strings.Contains(b.String(), `"b": "NULL"`) {
-		t.Fatalf("json: %q", b.String())
+	w.End()
+	return b.String()
+}
+
+func TestRowWriterKeepsNullDistinct(t *testing.T) {
+	row := []db.Value{{Null: true}, {Raw: []byte("NULL")}}
+	if got := write(t, "table", []string{"a", "b"}, row); !strings.Contains(got, "NULL  'NULL'") {
+		t.Fatalf("table: %q", got)
+	}
+	if got := write(t, "csv", []string{"a", "b"}, row); got != "a,b\n\\N,NULL\n" {
+		t.Fatalf("csv: %q", got)
+	}
+	if got := write(t, "json", []string{"b", "a"}, row, row); got != "[\n  {\"b\": null, \"a\": \"NULL\"},\n  {\"b\": null, \"a\": \"NULL\"}\n]\n" {
+		t.Fatalf("json (column order kept): %q", got)
+	}
+	if got := write(t, "json", []string{"a"}); got != "[]\n" {
+		t.Fatalf("empty json: %q", got)
+	}
+	if got := write(t, "jsonl", []string{"a"}, []db.Value{{Raw: []byte("x")}}); got != "{\"a\": \"x\"}\n" {
+		t.Fatalf("jsonl: %q", got)
+	}
+	if _, err := newRowWriter(nil, "xml", ""); err == nil {
+		t.Fatal("unknown format")
 	}
 }

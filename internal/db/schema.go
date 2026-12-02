@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -152,87 +153,76 @@ func (s *Session) scanAll(rows *sql.Rows) ([]string, [][]Value, error) {
 	return names, vals, err
 }
 
+// errStop ends a scan early without an error.
+var errStop = errors.New("stop")
+
 // scanLimited reads at most limit rows (limit < 0 = all) and reports whether
 // more were available.
 func (s *Session) scanLimited(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
-	if s.isPG() {
-		return scanPG(rows, limit)
-	}
-	names, err := rows.Columns()
-	if err != nil {
-		return nil, nil, false, err
-	}
-	types, err := rows.ColumnTypes()
-	if err != nil {
-		return nil, nil, false, err
-	}
-	bin := make([]bool, len(types))
-	for i, t := range types {
-		bin[i] = binaryTypes[strings.ToUpper(t.DatabaseTypeName())]
-	}
-	raw := make([]sql.RawBytes, len(names))
-	dest := make([]any, len(names))
-	for i := range raw {
-		dest[i] = &raw[i]
-	}
 	var out [][]Value
-	for rows.Next() {
+	more := false
+	names, err := s.scanEach(rows, func(row []Value) error {
 		if limit >= 0 && len(out) == limit {
-			return names, out, true, nil
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return nil, nil, false, err
-		}
-		row := make([]Value, len(raw))
-		for i, r := range raw {
-			if r == nil {
-				row[i] = Value{Null: true}
-			} else {
-				row[i] = Value{Raw: append([]byte(nil), r...), Binary: bin[i]}
-			}
+			more = true
+			return errStop
 		}
 		out = append(out, row)
-	}
-	return names, out, false, rows.Err()
-}
-
-// scanPG is scanLimited for pgx, which hands back typed values.
-func scanPG(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
-	names, err := rows.Columns()
+		return nil
+	})
 	if err != nil {
 		return nil, nil, false, err
+	}
+	return names, out, more, nil
+}
+
+// scanEach calls fn for every row, in the engine's text form. fn may return
+// errStop to end early.
+func (s *Session) scanEach(rows *sql.Rows, fn func(row []Value) error) ([]string, error) {
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, err
 	}
 	types, err := rows.ColumnTypes()
 	if err != nil {
-		return nil, nil, false, err
+		return nil, err
 	}
 	typ := make([]string, len(types))
 	for i, t := range types {
 		typ[i] = strings.ToUpper(t.DatabaseTypeName())
 	}
-	vals := make([]any, len(names))
+	pg := s.isPG()
+	raw := make([]sql.RawBytes, len(names)) // MySQL: the driver's text
+	vals := make([]any, len(names))         // Postgres: pgx's typed values
 	dest := make([]any, len(names))
-	for i := range vals {
-		dest[i] = &vals[i]
+	for i := range dest {
+		if pg {
+			dest[i] = &vals[i]
+		} else {
+			dest[i] = &raw[i]
+		}
 	}
-	var out [][]Value
 	for rows.Next() {
-		if limit >= 0 && len(out) == limit {
-			return names, out, true, nil
-		}
 		if err := rows.Scan(dest...); err != nil {
-			return nil, nil, false, err
+			return nil, err
 		}
-		row := make([]Value, len(vals))
-		for i, v := range vals {
-			if v == nil {
+		row := make([]Value, len(names))
+		for i := range row {
+			switch {
+			case pg && vals[i] == nil, !pg && raw[i] == nil:
 				row[i] = Value{Null: true}
-				continue
+			case pg:
+				b, bin := pgText(vals[i], typ[i])
+				row[i] = Value{Raw: b, Binary: bin}
+			default:
+				row[i] = Value{Raw: append([]byte(nil), raw[i]...), Binary: binaryTypes[typ[i]]}
 			}
-			raw, bin := pgText(v, typ[i])
-			row[i] = Value{Raw: raw, Binary: bin}
 		}
-		out = append(out, row)
+		if err := fn(row); err != nil {
+			if errors.Is(err, errStop) {
+				return names, nil
+			}
+			return nil, err
+		}
 	}
-	return names, out, false, rows.Err()
+	return names, rows.Err()
 }

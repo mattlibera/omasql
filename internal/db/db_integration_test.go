@@ -419,3 +419,41 @@ func TestProcessesAndKill(t *testing.T) {
 		}
 	}
 }
+
+type countSink struct {
+	n, failAt int
+}
+
+func (c *countSink) Columns([]string) error { return nil }
+func (c *countSink) Row([]Value) error {
+	c.n++
+	if c.failAt > 0 && c.n == c.failAt {
+		return errors.New("pipe closed")
+	}
+	return nil
+}
+
+func TestStream(t *testing.T) {
+	ctx := context.Background()
+	sessions := map[string]*Session{"pg": openPGTest(t, "local")}
+	for _, s := range servers {
+		sessions[s.name] = open(t, s, "local")
+	}
+	for name, sess := range sessions {
+		q := "SELECT a.id, b.id FROM users a CROSS JOIN users b" // 62,500 rows
+		if name != "pg" {
+			q = "SELECT a.id, b.id FROM fixture.users a CROSS JOIN fixture.users b"
+		}
+		c := &countSink{}
+		if _, err := sess.Stream(ctx, q, c); err != nil || c.n != 62500 {
+			t.Errorf("%s: streamed %d: %v", name, c.n, err)
+		}
+		c = &countSink{failAt: 10}
+		if _, err := sess.Stream(ctx, q, c); err == nil || err.Error() != "pipe closed" || c.n != 10 {
+			t.Errorf("%s: sink error: %d %v", name, c.n, err)
+		}
+		if r, err := sess.Run(ctx, "SELECT 1"); err != nil || len(r.Rows) != 1 {
+			t.Errorf("%s: session unusable after a stopped stream: %v", name, err)
+		}
+	}
+}
