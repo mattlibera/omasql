@@ -204,7 +204,7 @@ func (m Model) structureLines(w, h int) []string {
 		}
 	}
 
-	maxScroll := max(0, len(out)-h)
+	maxScroll := max(0, len(out)-max(h, 1))
 	scroll := min(m.sv.scroll, maxScroll)
 	out = out[scroll:]
 	for i := range out {

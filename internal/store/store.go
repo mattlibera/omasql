@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,9 @@ func historyPath(connID string) string {
 const maxHistory = 1000
 
 // AppendHistory records a query. It skips an immediate exact duplicate.
+// maxHistorySQL caps a stored statement (a pasted multi-MB script).
+const maxHistorySQL = 256 << 10
+
 func AppendHistory(connID string, e HistoryEntry) error {
 	p := historyPath(connID)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -65,6 +69,9 @@ func AppendHistory(connID string, e HistoryEntry) error {
 		return err
 	}
 	defer f.Close()
+	if len(e.SQL) > maxHistorySQL {
+		e.SQL = e.SQL[:maxHistorySQL] + "\n-- (truncated by omasql history)"
+	}
 	b, _ := json.Marshal(e)
 	_, err = f.Write(append(b, '\n'))
 	return err
@@ -81,12 +88,19 @@ func History(connID string, limit int) ([]HistoryEntry, error) {
 	}
 	defer f.Close()
 	var all []HistoryEntry
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
+	rd := bufio.NewReaderSize(f, 64*1024)
+	var readErr error
+	for {
+		line, err := rd.ReadBytes('\n') // no line limit: one huge entry mustn't hide the rest
 		var e HistoryEntry
-		if json.Unmarshal(sc.Bytes(), &e) == nil && e.SQL != "" {
+		if len(line) > 0 && json.Unmarshal(line, &e) == nil && e.SQL != "" {
 			all = append(all, e)
+		}
+		if err != nil {
+			if err != io.EOF {
+				readErr = err
+			}
+			break
 		}
 	}
 	if len(all) > maxHistory {
@@ -96,7 +110,7 @@ func History(connID string, limit int) ([]HistoryEntry, error) {
 	for i := len(all) - 1; i >= 0 && len(out) < limit; i-- {
 		out = append(out, all[i])
 	}
-	return out, sc.Err()
+	return out, readErr
 }
 
 func queriesDir(connID string) string {

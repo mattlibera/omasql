@@ -23,11 +23,10 @@ type exportState struct {
 	what   string // "users" or "query result", for titles
 	format string
 	// source: a query to stream, or rows already in memory.
-	query  string
-	cols   []string
-	rows   [][]db.Value
-	table  string // INSERT target for the sql format
-	cancel context.CancelFunc
+	query string
+	cols  []string
+	rows  [][]db.Value
+	table string // INSERT target for the sql format
 }
 
 type exportDoneMsg struct {
@@ -66,7 +65,7 @@ func (m Model) exportFormatMenu() Model {
 
 // startExportPath decides what to export and asks where to.
 func (m Model) startExportPath(format string) (Model, tea.Cmd) {
-	if m.ex.cancel != nil {
+	if m.exCancel != nil {
 		return m.flashErr("an export is already running"), nil
 	}
 	g := m.activeGrid()
@@ -159,7 +158,7 @@ func expandHome(p string) string {
 
 func (m Model) runExport(path string) (Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
-	m.ex.cancel = cancel
+	m.exCancel = cancel
 	m.flash = m.st.Muted.Render("exporting " + m.ex.what + "… (ctrl+c cancels)")
 	ex, sess, d := m.ex, m.sess, m.dialect()
 	return m, func() tea.Msg {
@@ -173,7 +172,7 @@ func writeExport(ctx context.Context, sess Session, d db.Dialect, ex exportState
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return 0, err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0, err
 	}
@@ -213,7 +212,7 @@ func writeExport(ctx context.Context, sess Session, d db.Dialect, ex exportState
 }
 
 func (m Model) onExportDone(msg exportDoneMsg) (Model, tea.Cmd) {
-	m.ex.cancel = nil
+	m.exCancel = nil
 	switch {
 	case errors.Is(msg.err, db.ErrCancelled), errors.Is(msg.err, context.Canceled):
 		m.flash = m.st.Muted.Render("export cancelled")

@@ -62,3 +62,19 @@ func TestSavedQueries(t *testing.T) {
 		t.Fatal(qs)
 	}
 }
+
+func TestHistoryHugeEntry(t *testing.T) {
+	setup(t)
+	AppendHistory("c", HistoryEntry{SQL: "select 1"})
+	// A 5 MB line written by an older version (or by hand) doesn't hide
+	// what follows it; new entries are capped.
+	f, _ := os.OpenFile(historyPath("c"), os.O_APPEND|os.O_WRONLY, 0o600)
+	f.WriteString(`{"sql":"` + strings.Repeat("x", 5<<20) + "\"}\n")
+	f.Close()
+	AppendHistory("c", HistoryEntry{SQL: "select 2"})
+	AppendHistory("c", HistoryEntry{SQL: strings.Repeat("y", 1<<20)})
+	h, err := History("c", 10)
+	if err != nil || len(h) != 4 || h[1].SQL != "select 2" || len(h[0].SQL) > maxHistorySQL+100 {
+		t.Fatalf("%d entries, err %v", len(h), err)
+	}
+}

@@ -133,7 +133,7 @@ func (e *vimEditor) visualKey(key string) bool {
 		r0, _, _, _ := e.selection()
 		e.deleteSelection()
 		e.visual = visualNone
-		if line {
+		if line && !(len(e.lines) == 1 && len(e.lines[0]) == 0) { // the whole buffer left one empty line already
 			e.lines = append(e.lines[:r0], append([][]rune{{}}, e.lines[r0:]...)...)
 			e.row, e.col = r0, 0
 		}

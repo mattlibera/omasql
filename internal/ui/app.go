@@ -141,8 +141,12 @@ type Model struct {
 	pg pagerState
 	// roOverride is set when W flipped read-only away from the config.
 	roOverride bool
-	mouse      bool
-	ex         exportState
+	// switchingRO: a W toggle is in flight (its session isn't installed yet).
+	switchingRO bool
+	// exCancel stops the running export (nil when none runs).
+	exCancel context.CancelFunc
+	mouse    bool
+	ex       exportState
 }
 
 type pendingConnect struct {
@@ -219,6 +223,7 @@ type startedMsg struct {
 	err error
 }
 type tablesMsg struct {
+	sess     Session // the session that listed them
 	dbs      []string
 	database string
 	tables   []db.Table
@@ -301,7 +306,7 @@ func loadTables(s Session, want string) tea.Cmd {
 		defer cancel()
 		dbs, err := s.Databases(ctx)
 		if err != nil {
-			return tablesMsg{err: err}
+			return tablesMsg{sess: s, err: err}
 		}
 		database := ""
 		for _, d := range dbs {
@@ -313,10 +318,10 @@ func loadTables(s Session, want string) tea.Cmd {
 			database = dbs[0]
 		}
 		if database == "" {
-			return tablesMsg{dbs: dbs}
+			return tablesMsg{sess: s, dbs: dbs}
 		}
 		ts, err := s.Tables(ctx, database)
-		return tablesMsg{dbs, database, ts, err}
+		return tablesMsg{s, dbs, database, ts, err}
 	}
 }
 
@@ -486,6 +491,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.connect(msg.p)
 
 	case tablesMsg:
+		if msg.sess != m.sess {
+			return m, nil // from a connection (or session) since replaced
+		}
 		if msg.err != nil {
 			return m.showError(msg.err), nil
 		}
@@ -507,6 +515,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.dbPicker.setItems(dbItems)
 		m.rebuildTableList()
+		if m.grid.pending() > 0 && m.grid.db == msg.database {
+			return m, schemaCmd // keep the staged edits and their grid
+		}
+		if m.modal == modalCellEdit {
+			m.modal = modalNone
+			m.input.Blur()
+		}
 		m.grid = grid{seq: m.grid.seq + 1}
 		return m, tea.Batch(m.schedulePreview(), schemaCmd)
 
@@ -608,6 +623,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.q.ed.insert {
 				m.q.ed.snapshot()
 			}
+			// A paste is typing: leave visual mode and drop a half-typed
+			// operator, or the next enter would run the selection.
+			m.q.ed.visual, m.q.ed.pending = visualNone, ""
 			m.q.ed.insert = true
 			m.q.ed.insertText(msg.Content)
 			return m, nil
@@ -666,6 +684,15 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		if err := m.be.SavePassword(msg.p.conn.ID, msg.p.pw); err != nil {
 			m = m.showError(fmt.Errorf("connected, but saving the password to the keyring failed: %w", err))
 		}
+	}
+	if why := m.busy(); why != "" || m.grid.pending() > 0 {
+		// Staged edits or background work appeared while connecting.
+		msg.sess.Close()
+		m.connecting = ""
+		if why == "" {
+			why = "there are staged changes"
+		}
+		return m.flashErr("not switching connection: " + why), nil
 	}
 	if m.sess != nil {
 		m.sess.Close()
@@ -827,8 +854,8 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.q.cancel()
 		return m, nil
 	}
-	if key == "ctrl+c" && m.ex.cancel != nil {
-		m.ex.cancel()
+	if key == "ctrl+c" && m.exCancel != nil {
+		m.exCancel()
 		return m, nil
 	}
 	if m.modal != modalNone {
@@ -950,6 +977,14 @@ func (m Model) act(a string) (tea.Model, tea.Cmd) {
 var guarded = map[string]bool{"switch_db": true, "refresh": true}
 
 func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
+	if (a == "connect" || a == "enter") && m.focus == panelConns {
+		if why := m.busy(); why != "" {
+			return m.flashErr(why + " — wait for it before switching connection"), nil
+		}
+	}
+	if a == "quit" && m.exCancel != nil {
+		return m.flashErr("an export is running — ctrl+c cancels it"), nil
+	}
 	if (a == "connect" || a == "enter") && m.focus == panelConns && m.grid.pending() > 0 {
 		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit or discard them before switching connection", m.grid.pending(), m.grid.table)), nil
 	}
@@ -1206,8 +1241,8 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modal = modalNone
 			m.input.Blur()
 			t := m.editTarget
-			if t.seq != m.grid.seq {
-				return m, nil
+			if t.seq != m.grid.seq || t.gen != m.grid.gen || t.col >= len(m.grid.cols) {
+				return m.flashErr("the table reloaded while editing; nothing was staged"), nil
 			}
 			v := db.Value{Raw: []byte(m.input.Value())}
 			if key == "ctrl+n" {
@@ -1848,8 +1883,12 @@ func (m Model) overlay(screen string) string {
 	case modalCellEdit:
 		g := m.grid
 		t := m.editTarget
-		title = "Edit " + g.table + "." + g.cols[t.col].Name
-		lines = []string{m.st.Muted.Render(g.cols[t.col].Type), m.input.View(), "",
+		name, typ := "?", "the table reloaded"
+		if t.seq == g.seq && t.col < len(g.cols) {
+			name, typ = g.cols[t.col].Name, g.cols[t.col].Type
+		}
+		title = "Edit " + g.table + "." + name
+		lines = []string{m.st.Muted.Render(typ), m.input.View(), "",
 			m.st.Muted.Render("enter stage · ctrl+n NULL · esc cancel · e in the grid opens $EDITOR")}
 	case modalCommit:
 		title = fmt.Sprintf("Commit %d statements", len(m.commitStmts))
@@ -1873,7 +1912,7 @@ func (m Model) overlay(screen string) string {
 		mw = m.w - 8
 		lines = m.logLines()
 	}
-	maxH := m.h - 6
+	maxH := max(1, m.h-6)
 	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog || m.modal == modalCommit) && len(lines) > maxH {
 		s := min(m.modalScroll, len(lines)-maxH)
 		lines = lines[s : s+maxH]

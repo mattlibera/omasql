@@ -173,12 +173,17 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 	if m.q.running {
 		return m, nil
 	}
-	stmts := []string{sql}
-	if all {
-		stmts = nil
-		for _, s := range db.Split(m.dialect(), sql) {
-			stmts = append(stmts, s.Text)
-		}
+	var stmts []string
+	for _, s := range db.Split(m.dialect(), sql) {
+		stmts = append(stmts, s.Text)
+	}
+	if !all && len(stmts) > 1 {
+		// Postgres would run them all while only one was checked.
+		return m.flashErr(fmt.Sprintf("that's %d statements — run one at a time, or %s to run them all",
+			len(stmts), m.km.Key(keymap.Query, "run_all"))), nil
+	}
+	if !all && len(stmts) == 1 {
+		stmts = []string{sql}
 	}
 	if len(stmts) == 0 || strings.TrimSpace(stmts[0]) == "" {
 		return m, nil

@@ -21,7 +21,9 @@ type menuItem struct {
 	act        func(m Model) (Model, tea.Cmd)
 }
 
-type cellTarget struct{ row, col, seq int }
+// cellTarget is the cell being edited; seq and gen detect that the grid
+// was replaced or its rows reloaded meanwhile (row would be stale).
+type cellTarget struct{ row, col, seq, gen int }
 
 type commitDoneMsg struct {
 	seq int
@@ -40,6 +42,10 @@ type cellEditDoneMsg struct {
 func (m Model) editBlocked() string {
 	g := m.activeGrid()
 	switch {
+	case m.committing:
+		return "a commit is running"
+	case m.switchingRO:
+		return "switching read-only"
 	case m.mainTab == mainQuery || g.static:
 		return "query results are read-only — open the table from [2] to edit it"
 	case g.cols == nil || g.loading:
@@ -90,7 +96,7 @@ func (m Model) gridEdit(a string) (Model, tea.Cmd, bool) {
 			mm, cmd := m.editCellExternal()
 			return mm, cmd, true
 		}
-		m.editTarget = cellTarget{g.cur, g.col, g.seq}
+		m.editTarget = cellTarget{g.cur, g.col, g.seq, g.gen}
 		m.modal = modalCellEdit
 		m.input.SetValue(text)
 		m.input.CursorEnd()
@@ -115,7 +121,12 @@ func (m Model) gridEdit(a string) (Model, tea.Cmd, bool) {
 		g.addRow(nil)
 	case "dup_row":
 		if hasRow {
-			g.addRow(g.rows[g.cur])
+			// Copy what's shown, staged edits included.
+			from := make([]db.Value, len(g.cols))
+			for i := range from {
+				from[i] = g.cell(g.cur, i)
+			}
+			g.addRow(from)
 		}
 	case "delete_row":
 		if sel := g.selectedRows(); len(sel) > 0 {
@@ -239,7 +250,7 @@ func (m Model) editCellExternal() (Model, tea.Cmd) {
 	}
 	f.WriteString(text)
 	f.Close()
-	target := cellTarget{g.cur, g.col, g.seq}
+	target := cellTarget{g.cur, g.col, g.seq, g.gen}
 	parts := editorCommand()
 	cmd := exec.Command(parts[0], append(parts[1:], f.Name())...)
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
@@ -257,8 +268,11 @@ func (m Model) onCellEditDone(msg cellEditDoneMsg) Model {
 		return m.showError(err)
 	}
 	text := strings.TrimSuffix(string(b), "\n")
-	if text == msg.original || msg.target.seq != m.grid.seq {
+	if text == msg.original {
 		return m
+	}
+	if t := msg.target; t.seq != m.grid.seq || t.gen != m.grid.gen {
+		return m.flashErr("the table reloaded while editing; nothing was staged")
 	}
 	m.grid.setCell(msg.target.row, msg.target.col, db.Value{Raw: []byte(text)})
 	return m

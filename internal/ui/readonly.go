@@ -9,9 +9,24 @@ import (
 )
 
 type readOnlyMsg struct {
+	from Session // the session it replaces
 	sess Session
 	ro   bool
 	err  error
+}
+
+// busy says what background work holds the current session ("" = none):
+// switching connection or read-only would pull the session out from under it.
+func (m Model) busy() string {
+	switch {
+	case m.committing:
+		return "a commit is running"
+	case m.switchingRO:
+		return "switching read-only"
+	case m.exCancel != nil:
+		return "an export is running"
+	}
+	return ""
 }
 
 // toggleReadOnly is W: turning writes on asks first (typing the database
@@ -23,12 +38,16 @@ func (m Model) toggleReadOnly() (Model, tea.Cmd) {
 	if m.q.running {
 		return m.flashErr("a query is running"), nil
 	}
+	if why := m.busy(); why != "" {
+		return m.flashErr(why), nil
+	}
 	if n := m.grid.pending(); n > 0 {
 		return m.flashErr(fmt.Sprintf("%d staged changes — commit (%s) or discard (%s) first",
 			n, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
 	}
 	if !m.active.IsReadOnly() {
-		return m, m.setReadOnly(true)
+		cmd := m.setReadOnly(true)
+		return m, cmd
 	}
 	m.modal = modalConfirmWrites
 	if m.writesTarget() != "" {
@@ -75,7 +94,8 @@ func (m Model) confirmWritesKey(k tea.KeyPressMsg) (Model, tea.Cmd) {
 	if t == "" {
 		m.modal = modalNone
 		if key == "y" {
-			return m, m.setReadOnly(false)
+			cmd := m.setReadOnly(false)
+			return m, cmd
 		}
 		return m, nil
 	}
@@ -87,7 +107,8 @@ func (m Model) confirmWritesKey(k tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.modal = modalNone
 		m.input.Blur()
 		if m.input.Value() == t {
-			return m, m.setReadOnly(false)
+			cmd := m.setReadOnly(false)
+			return m, cmd
 		}
 		return m.flashErr("not changed: confirmation did not match " + t), nil
 	default:
@@ -98,21 +119,25 @@ func (m Model) confirmWritesKey(k tea.KeyPressMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) setReadOnly(ro bool) tea.Cmd {
+func (m *Model) setReadOnly(ro bool) tea.Cmd {
 	be, s := m.be, m.sess
+	m.switchingRO = true
 	return func() tea.Msg {
 		ctx, cancel := ctxT()
 		defer cancel()
 		n, err := be.SetReadOnly(ctx, s, ro)
-		return readOnlyMsg{sess: n, ro: ro, err: err}
+		return readOnlyMsg{from: s, sess: n, ro: ro, err: err}
 	}
 }
 
 func (m Model) onReadOnly(msg readOnlyMsg) (Model, tea.Cmd) {
+	m.switchingRO = false
 	if msg.err != nil {
 		return m.showError(fmt.Errorf("switching read-only: %w", msg.err)), nil
 	}
-	if m.sess == nil || m.active == nil {
+	if m.sess == nil || m.active == nil || msg.from != m.sess {
+		// The connection changed meanwhile: this successor belongs to the
+		// old one, whose transport is already closed.
 		msg.sess.Close()
 		return m, nil
 	}

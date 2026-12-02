@@ -26,6 +26,7 @@ const (
 // grid is the read-only data view in the main panel.
 type grid struct {
 	seq        int // bumps on every table change; stale responses are dropped
+	gen        int // bumps whenever rows are replaced (a reload shifts row indexes)
 	db, table  string
 	approxRows int64
 	cols       []db.Column
@@ -88,10 +89,10 @@ func (g *grid) setMessage(msg string) {
 
 func (g *grid) reset(database, table string, approx int64) {
 	same := g.db == database && g.table == table
-	where, sortCol, sortDesc := g.where, g.sortCol, g.sortDesc
+	where, sortCol, sortDesc, kind := g.where, g.sortCol, g.sortDesc, g.kind
 	*g = grid{seq: g.seq + 1, db: database, table: table, approxRows: approx, loading: true, limit: g.limit, rangeAnchor: -1, prefs: g.prefs}
-	if same { // a refresh keeps the filter and sort
-		g.where, g.sortCol, g.sortDesc = where, sortCol, sortDesc
+	if same { // a refresh keeps the filter, the sort, and "this is a view"
+		g.where, g.sortCol, g.sortDesc, g.kind = where, sortCol, sortDesc, kind
 	}
 	if g.limit == 0 {
 		g.limit = 200
@@ -134,6 +135,7 @@ func (g *grid) request(k pageKind) (db.PageRequest, bool) {
 }
 
 func (g *grid) apply(k pageKind, req db.PageRequest, p db.Page) {
+	g.gen++
 	prevLen := len(g.rows)
 	g.clearStage()
 	if k == pageReload {
