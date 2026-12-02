@@ -44,8 +44,17 @@ func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
 	}
 	defer conn.Close()
 	var id int64
-	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+	idSQL, killSQL := "SELECT CONNECTION_ID()", "KILL QUERY %d"
+	if s.isPG() {
+		idSQL, killSQL = "SELECT pg_backend_pid()", "SELECT pg_cancel_backend(%d)"
+	}
+	if err := conn.QueryRowContext(ctx, idSQL).Scan(&id); err != nil {
 		return Result{}, err
+	}
+	if use := s.useSQL(); use != "" {
+		if _, err := conn.ExecContext(ctx, use); err != nil {
+			return Result{}, err
+		}
 	}
 	done := make(chan struct{})
 	var once sync.Once
@@ -62,8 +71,8 @@ func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
 			mu.Unlock()
 			kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			s.db.ExecContext(kctx, fmt.Sprintf("KILL QUERY %d", id))
-			s.log.add(fmt.Sprintf("KILL QUERY %d", id), 0, nil)
+			s.db.ExecContext(kctx, fmt.Sprintf(killSQL, id))
+			s.log.add(fmt.Sprintf(killSQL, id), 0, nil)
 		}
 	}()
 	// The statement itself runs without ctx: cancellation goes through KILL
@@ -74,7 +83,7 @@ func (s *Session) run(ctx context.Context, stmt string) (Result, error) {
 		rows, err := conn.QueryContext(bg, stmt)
 		if err == nil {
 			res.HasRows = true
-			res.Columns, res.Rows, res.Truncated, err = scanLimited(rows, MaxResultRows)
+			res.Columns, res.Rows, res.Truncated, err = s.scanLimited(rows, MaxResultRows)
 			rows.Close()
 		}
 		if err != nil {
@@ -102,7 +111,7 @@ func cancelErr(err error, mu *sync.Mutex, killed *bool) error {
 	mu.Lock()
 	defer mu.Unlock()
 	var me *mysql.MySQLError
-	if *killed || (errors.As(err, &me) && me.Number == 1317) {
+	if *killed || (errors.As(err, &me) && me.Number == 1317) || pgCancelled(err) {
 		return ErrCancelled
 	}
 	return err

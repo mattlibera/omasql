@@ -36,6 +36,8 @@ type Session interface {
 	Close() error
 	// Release closes the session but leaves its transport to a successor.
 	Release() error
+	// Use sets the database (schema on Postgres) editor queries run in.
+	Use(database string)
 }
 
 type Backend interface {

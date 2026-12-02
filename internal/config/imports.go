@@ -151,20 +151,22 @@ func fromOptions(group string, o map[string]string) (Connection, bool) {
 }
 
 // ParseURL builds an unsaved connection from mysql://user:pass@host:port/db
-// (mariadb:// too). ?ssl=<mode> and ?socket=<path> are understood.
+// (mariadb://, postgres:// and postgresql:// too). ?ssl=<mode> (or
+// ?sslmode=<libpq mode>) and ?socket=<path> are understood.
 func ParseURL(raw string) (Connection, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return Connection{}, err
 	}
-	if u.Scheme != "mysql" && u.Scheme != "mariadb" {
-		return Connection{}, fmt.Errorf("%q: only mysql:// and mariadb:// URLs are supported", u.Scheme)
+	engine := map[string]string{"mysql": MySQL, "mariadb": MySQL, "postgres": Postgres, "postgresql": Postgres}[u.Scheme]
+	if engine == "" {
+		return Connection{}, fmt.Errorf("%q: only mysql://, mariadb:// and postgres:// URLs are supported", u.Scheme)
 	}
-	c := Connection{Env: "local", Ephemeral: true, Transport: TCP, SSL: "preferred",
+	c := Connection{Engine: engine, Env: "local", Ephemeral: true, Transport: TCP, SSL: "preferred",
 		Host: u.Hostname(), Database: strings.TrimPrefix(u.Path, "/"), Password: "prompt", SavePassword: "keyring"}
 	c.Port, _ = strconv.Atoi(u.Port())
 	if c.Port == 0 {
-		c.Port = 3306
+		c.Port = c.DefaultPort()
 	}
 	if c.Host == "" {
 		c.Host = "127.0.0.1"
@@ -177,8 +179,18 @@ func ParseURL(raw string) (Connection, error) {
 	}
 	if c.User == "" {
 		c.User = "root"
+		if c.IsPostgres() {
+			c.User = "postgres"
+		}
 	}
 	q := u.Query()
+	if m := q.Get("sslmode"); m != "" {
+		mode, ok := map[string]string{"disable": "disabled", "allow": "preferred", "prefer": "preferred", "require": "required", "verify-ca": "verify-ca", "verify-full": "verify-full"}[m]
+		if !ok {
+			return Connection{}, fmt.Errorf("unknown sslmode %q", m)
+		}
+		c.SSL = mode
+	}
 	if m := q.Get("ssl"); m != "" {
 		if !validSSL[m] {
 			return Connection{}, fmt.Errorf("unknown ssl mode %q", m)

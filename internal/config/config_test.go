@@ -136,3 +136,19 @@ func TestLoadSettings(t *testing.T) {
 		t.Fatal("negative should error")
 	}
 }
+
+func TestPostgresEngine(t *testing.T) {
+	cs, err := load(t, "[[connection]]\nid='pg'\nengine='postgres'\n")
+	if err != nil || !cs[0].IsPostgres() || cs[0].Port != 5432 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	if _, err := load(t, "[[connection]]\nid='x'\nengine='oracle'\n"); err == nil {
+		t.Fatal("unknown engine")
+	}
+	p := filepath.Join(t.TempDir(), "c.toml")
+	AppendConnection(p, Connection{ID: "pg", Engine: Postgres, Transport: TCP, Host: "h", Port: 5432, User: "u"}, "prompt")
+	cs, _ = LoadConnections(p)
+	if !cs[0].IsPostgres() {
+		t.Fatal("engine not saved")
+	}
+}

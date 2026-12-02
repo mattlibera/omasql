@@ -174,7 +174,7 @@ func (s *Session) FetchPage(ctx context.Context, r PageRequest) (Page, error) {
 		return Page{}, err
 	}
 	defer rows.Close()
-	_, vals, err := scanAll(rows)
+	_, vals, err := s.scanAll(rows)
 	if err != nil {
 		return Page{}, err
 	}

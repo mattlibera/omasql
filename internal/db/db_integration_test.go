@@ -229,6 +229,18 @@ func TestPagingSortAndFilter(t *testing.T) {
 	}
 }
 
+func TestUseDatabase(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		sess.Use("fixture_b")
+		r, err := sess.Run(ctx, "SELECT count(*) FROM t")
+		if err != nil || len(r.Rows) != 1 {
+			t.Errorf("%s: USE fixture_b: %v", s.name, err)
+		}
+	}
+}
+
 func contains(xs []string, s string) bool {
 	for _, x := range xs {
 		if x == s {

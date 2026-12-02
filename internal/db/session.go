@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -136,7 +137,31 @@ type Session struct {
 	target Target
 	info   Info
 	log    *cmdLog
-	mc     *mysql.Config // without read-only params
+	// reopen opens a fresh pool on the same transport (read-only toggle).
+	reopen func(ctx context.Context, ro bool) (*sql.DB, error)
+
+	mu  sync.Mutex
+	use string // database (schema on Postgres) for unqualified names in Run
+}
+
+// Use sets the database (the schema, on Postgres) that statements run with
+// Run resolve unqualified names in, matching what panel [2] browses.
+func (s *Session) Use(database string) {
+	s.mu.Lock()
+	s.use = database
+	s.mu.Unlock()
+}
+
+func (s *Session) useSQL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.use == "":
+		return ""
+	case s.isPG():
+		return "SET search_path TO " + Postgres.QuoteIdent(s.use) + ", public"
+	}
+	return "USE " + QuoteIdent(s.use)
 }
 
 var dialSeq atomic.Int64
@@ -179,6 +204,9 @@ func openDB(ctx context.Context, mc *mysql.Config) (*sql.DB, error) {
 // Open connects and verifies the session. Read-only connections are enforced
 // server-side with transaction_read_only (tx_read_only on older MariaDB).
 func Open(ctx context.Context, c config.Connection, password string, t Target) (*Session, error) {
+	if c.IsPostgres() {
+		return openPostgres(ctx, c, password, t)
+	}
 	mc := mysqlConfig(c, password, t)
 	ro := c.IsReadOnly()
 	db, err := openPool(ctx, mc, ro)
@@ -188,7 +216,8 @@ func Open(ctx context.Context, c config.Connection, password string, t Target) (
 		}
 		return nil, err
 	}
-	s := &Session{db: db, target: t, info: Info{Dialect: MySQL, ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}, mc: mc}
+	s := &Session{db: db, target: t, info: Info{Dialect: MySQL, ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{},
+		reopen: func(ctx context.Context, ro bool) (*sql.DB, error) { return openPool(ctx, mc, ro) }}
 	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&s.info.ServerVersion); err != nil {
 		s.Close()
 		return nil, err
@@ -219,11 +248,11 @@ func openPool(ctx context.Context, base *mysql.Config, ro bool) (*sql.DB, error)
 // read-only switched. Release (not Close) the old one afterwards, so the
 // shared transport stays up.
 func (s *Session) WithReadOnly(ctx context.Context, ro bool) (*Session, error) {
-	db, err := openPool(ctx, s.mc, ro)
+	db, err := s.reopen(ctx, ro)
 	if err != nil {
 		return nil, err
 	}
-	n := &Session{db: db, target: s.target, info: s.info, log: s.log, mc: s.mc}
+	n := &Session{db: db, target: s.target, info: s.info, log: s.log, reopen: s.reopen, use: s.use}
 	n.info.ReadOnly = ro
 	return n, nil
 }

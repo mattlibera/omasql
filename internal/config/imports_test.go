@@ -73,10 +73,21 @@ func TestParseURL(t *testing.T) {
 	if c.Transport != Socket || c.Socket != "/tmp/mysql.sock" {
 		t.Fatalf("%+v", c)
 	}
-	if _, err := ParseURL("postgres://x"); err == nil {
-		t.Fatal("postgres")
+	if _, err := ParseURL("oracle://x"); err == nil {
+		t.Fatal("oracle should be rejected")
 	}
 	if _, err := ParseURL("mysql://h/?ssl=maybe"); err == nil {
 		t.Fatal("bad ssl")
+	}
+}
+
+func TestParsePostgresURL(t *testing.T) {
+	c, err := ParseURL("postgres://app:pw@db:6543/shop?sslmode=require")
+	if err != nil || !c.IsPostgres() || c.Port != 6543 || c.SSL != "required" || c.User != "app" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c, _ = ParseURL("postgresql://localhost")
+	if c.Port != 5432 || c.User != "postgres" {
+		t.Fatalf("%+v", c)
 	}
 }

@@ -482,6 +482,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.showError(msg.err), nil
 		}
 		m.database, m.tables = msg.database, msg.tables
+		if m.sess != nil {
+			m.sess.Use(msg.database)
+		}
 		m.schema.tables = nil
 		for _, t := range msg.tables {
 			m.schema.tables = append(m.schema.tables, t.Name)

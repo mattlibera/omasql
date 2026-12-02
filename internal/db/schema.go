@@ -8,7 +8,11 @@ import (
 
 var systemDBs = map[string]bool{"information_schema": true, "performance_schema": true, "mysql": true, "sys": true}
 
+// Databases lists databases (schemas, on Postgres) the user can browse.
 func (s *Session) Databases(ctx context.Context) ([]string, error) {
+	if s.isPG() {
+		return s.pgSchemas(ctx)
+	}
 	rows, err := s.query(ctx, "SHOW DATABASES")
 	if err != nil {
 		return nil, err
@@ -34,6 +38,9 @@ type Table struct {
 }
 
 func (s *Session) Tables(ctx context.Context, db string) ([]Table, error) {
+	if s.isPG() {
+		return s.pgTables(ctx, db)
+	}
 	rows, err := s.query(ctx, `SELECT TABLE_NAME, TABLE_TYPE, COALESCE(TABLE_ROWS, 0)
 		FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME`, db)
 	if err != nil {
@@ -63,6 +70,9 @@ type Column struct {
 }
 
 func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, error) {
+	if s.isPG() {
+		return s.pgColumns(ctx, db, table)
+	}
 	pk := map[string]int{}
 	pkRows, err := s.query(ctx, `SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY'`, db, table)
@@ -103,6 +113,9 @@ func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, erro
 // SchemaColumns returns column names per table for a whole database, for
 // editor completion.
 func (s *Session) SchemaColumns(ctx context.Context, db string) (map[string][]string, error) {
+	if s.isPG() {
+		return s.pgSchemaColumns(ctx, db)
+	}
 	rows, err := s.query(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`, db)
 	if err != nil {
@@ -134,14 +147,17 @@ func PrimaryKey(cols []Column) []string {
 var binaryTypes = map[string]bool{"BLOB": true, "TINYBLOB": true, "MEDIUMBLOB": true, "LONGBLOB": true,
 	"BINARY": true, "VARBINARY": true, "BIT": true, "GEOMETRY": true}
 
-func scanAll(rows *sql.Rows) ([]string, [][]Value, error) {
-	names, vals, _, err := scanLimited(rows, -1)
+func (s *Session) scanAll(rows *sql.Rows) ([]string, [][]Value, error) {
+	names, vals, _, err := s.scanLimited(rows, -1)
 	return names, vals, err
 }
 
 // scanLimited reads at most limit rows (limit < 0 = all) and reports whether
 // more were available.
-func scanLimited(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
+func (s *Session) scanLimited(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
+	if s.isPG() {
+		return scanPG(rows, limit)
+	}
 	names, err := rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
@@ -174,6 +190,47 @@ func scanLimited(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
 			} else {
 				row[i] = Value{Raw: append([]byte(nil), r...), Binary: bin[i]}
 			}
+		}
+		out = append(out, row)
+	}
+	return names, out, false, rows.Err()
+}
+
+// scanPG is scanLimited for pgx, which hands back typed values.
+func scanPG(rows *sql.Rows, limit int) ([]string, [][]Value, bool, error) {
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	typ := make([]string, len(types))
+	for i, t := range types {
+		typ[i] = strings.ToUpper(t.DatabaseTypeName())
+	}
+	vals := make([]any, len(names))
+	dest := make([]any, len(names))
+	for i := range vals {
+		dest[i] = &vals[i]
+	}
+	var out [][]Value
+	for rows.Next() {
+		if limit >= 0 && len(out) == limit {
+			return names, out, true, nil
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, nil, false, err
+		}
+		row := make([]Value, len(vals))
+		for i, v := range vals {
+			if v == nil {
+				row[i] = Value{Null: true}
+				continue
+			}
+			raw, bin := pgText(v, typ[i])
+			row[i] = Value{Raw: raw, Binary: bin}
 		}
 		out = append(out, row)
 	}

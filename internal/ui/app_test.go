@@ -31,6 +31,7 @@ type fakeSession struct {
 	reqs      []db.PageRequest
 	released  bool
 	readOnly  bool
+	used      string
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -153,6 +154,7 @@ func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, e
 }
 func (f *fakeSession) Close() error   { return nil }
 func (f *fakeSession) Release() error { f.released = true; return nil }
+func (f *fakeSession) Use(db string)  { f.used = db }
 
 type fakeBackend struct {
 	containers []docker.Container

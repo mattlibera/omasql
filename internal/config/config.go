@@ -32,8 +32,15 @@ type DockerOpts struct {
 	Service        string `toml:"service"`
 }
 
+// Engines omasql can talk to.
+const (
+	MySQL    = "mysql" // MySQL and MariaDB
+	Postgres = "postgres"
+)
+
 type Connection struct {
 	ID        string      `toml:"id"`
+	Engine    string      `toml:"engine"` // mysql (default) | postgres
 	Name      string      `toml:"name"`
 	Group     string      `toml:"group"`
 	Color     string      `toml:"color"`
@@ -72,12 +79,26 @@ func (c Connection) DisplayName() string {
 	return c.ID
 }
 
+// IsPostgres reports whether c talks to PostgreSQL.
+func (c Connection) IsPostgres() bool { return c.Engine == Postgres }
+
+// DefaultPort is the engine's usual port.
+func (c Connection) DefaultPort() int {
+	if c.IsPostgres() {
+		return 5432
+	}
+	return 3306
+}
+
 func (c *Connection) applyDefaults() {
+	if c.Engine == "" {
+		c.Engine = MySQL
+	}
 	if c.Transport == "" {
 		c.Transport = TCP
 	}
 	if c.Port == 0 {
-		c.Port = 3306
+		c.Port = c.DefaultPort()
 	}
 	if c.SSL == "" {
 		c.SSL = "preferred"
@@ -102,6 +123,9 @@ func (c Connection) Validate() error {
 	}
 	wrap := func(format string, a ...any) error {
 		return fmt.Errorf("connection %q: %s", c.ID, fmt.Sprintf(format, a...))
+	}
+	if c.Engine != MySQL && c.Engine != Postgres && c.Engine != "" {
+		return wrap("unknown engine %q (want mysql or postgres)", c.Engine)
 	}
 	switch c.Transport {
 	case TCP, Socket:
@@ -192,6 +216,9 @@ func AppendConnection(path string, c Connection, password string) error {
 	b.WriteString("\n[[connection]]\n")
 	fmt.Fprintf(&b, "id        = %s\n", q(c.ID))
 	fmt.Fprintf(&b, "name      = %s\n", q(c.DisplayName()))
+	if c.IsPostgres() {
+		fmt.Fprintf(&b, "engine    = %s\n", q(c.Engine))
+	}
 	if c.Group != "" {
 		fmt.Fprintf(&b, "group     = %s\n", q(c.Group))
 	}
