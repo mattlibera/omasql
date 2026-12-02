@@ -13,13 +13,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"omasql/internal/config"
-	"omasql/internal/db"
-	"omasql/internal/docker"
-	"omasql/internal/keymap"
-	"omasql/internal/notify"
-	"omasql/internal/secrets"
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/keymap"
+	"github.com/mattlibera/omasql/internal/notify"
+	"github.com/mattlibera/omasql/internal/secrets"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 // ---- fakes ----

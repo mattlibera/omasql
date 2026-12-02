@@ -1,15 +1,29 @@
 # omasql
 
-A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal, built for [Omarchy](https://omarchy.org): numbered panels, vim keys, and colours that follow the Omarchy theme live.
+A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal: numbered panels, vim keys, staged edits you review before committing. It runs on any Linux (and should on macOS), and is at its best on [Omarchy](https://omarchy.org), where its colours follow the Omarchy theme live.
 
 ## Install
 
-Needs Go 1.27+ to build (`omarchy pkg add go`, or `omarchy install dev-env go`).
+Needs Go 1.27+ (`omarchy pkg add go`, your package manager, or [go.dev](https://go.dev/dl/)).
 
 ```sh
-make install     # ~/.local/bin/omasql + launcher entry (no root)
-make package     # or build and install an Arch package with makepkg
+go install github.com/mattlibera/omasql/cmd/omasql@latest   # into ~/go/bin
 ```
+
+Or from a checkout:
+
+```sh
+git clone https://github.com/mattlibera/omasql && cd omasql
+make install     # ~/.local/bin/omasql + launcher entry (no root)
+make package     # Arch/Omarchy: build and install a pacman package with makepkg
+```
+
+### Platforms
+
+- **Omarchy:** everything, including live theming, notifications that focus the window when clicked, and a launcher entry.
+- **Other Linux:** everything except the Omarchy theme; omasql uses your terminal's colours or `~/.config/omasql/theme.toml`. Notifications use `notify-send`, copying uses `wl-copy` or your terminal's clipboard (OSC 52), and passwords go to the desktop keyring (GNOME Keyring, KWallet).
+- **macOS:** builds and should work, but is untested. Passwords go to the Keychain, and there are no desktop notifications yet.
+- **Windows:** use WSL.
 
 Optional: `omarchy pkg add mariadb-clients` (or mycli) and `postgresql-libs` (or pgcli) for `shell`, `dump` and `restore`. Browsing, editing, `exec`, export and `import` need no client tools.
 

@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 // Formats are the readable formats.

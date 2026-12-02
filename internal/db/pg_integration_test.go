@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 func openPGTest(t *testing.T, env string) *Session {

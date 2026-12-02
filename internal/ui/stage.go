@@ -5,7 +5,7 @@ import (
 	"maps"
 	"sort"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 // Staged edits live on the data grid until committed or discarded. Rows are

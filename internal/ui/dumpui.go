@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 // Dump and restore from the TUI hand the terminal to `omasql dump|restore

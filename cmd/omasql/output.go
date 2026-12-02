@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 
-	"omasql/internal/config"
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 // dialectFor guesses the SQL dialect for splitting before connecting.

@@ -15,8 +15,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"omasql/internal/config"
-	"omasql/internal/tunnel"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/tunnel"
 )
 
 // dumpInput is a dump file opened for loading: decompressed, its format

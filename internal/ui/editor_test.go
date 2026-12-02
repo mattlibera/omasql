@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 func edKeys(e *vimEditor, keys ...string) {

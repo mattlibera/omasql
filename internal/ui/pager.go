@@ -10,7 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 // pagerState is the full-screen cell viewer (K on a cell).

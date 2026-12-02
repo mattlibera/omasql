@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 // Flavor of an external client binary.

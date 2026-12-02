@@ -11,9 +11,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/db"
-	"omasql/internal/keymap"
-	"omasql/internal/store"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/keymap"
+	"github.com/mattlibera/omasql/internal/store"
 )
 
 const (

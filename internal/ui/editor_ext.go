@@ -8,7 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 // ---- visual mode ----

@@ -5,7 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/keymap"
+	"github.com/mattlibera/omasql/internal/keymap"
 )
 
 type readOnlyMsg struct {

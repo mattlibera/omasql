@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 func compose(id, state string) Container {

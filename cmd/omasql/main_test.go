@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/db"
-	"omasql/internal/export"
-	"omasql/internal/importer"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/export"
+	"github.com/mattlibera/omasql/internal/importer"
 )
 
 func write(t *testing.T, format string, cols []string, rows ...[]db.Value) string {

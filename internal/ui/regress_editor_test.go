@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 func TestRegressColonMultiBypass(t *testing.T) {

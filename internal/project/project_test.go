@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/config"
-	"omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/docker"
 )
 
 func projectDir(t *testing.T, name, env string) string {

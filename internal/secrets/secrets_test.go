@@ -10,7 +10,7 @@ import (
 
 	"github.com/zalando/go-keyring"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 func TestMain(m *testing.M) {

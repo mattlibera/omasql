@@ -14,14 +14,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"omasql/internal/config"
-	"omasql/internal/db"
-	"omasql/internal/docker"
-	"omasql/internal/keymap"
-	"omasql/internal/secrets"
-	"omasql/internal/sshx"
-	"omasql/internal/store"
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/keymap"
+	"github.com/mattlibera/omasql/internal/secrets"
+	"github.com/mattlibera/omasql/internal/sshx"
+	"github.com/mattlibera/omasql/internal/store"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 const (

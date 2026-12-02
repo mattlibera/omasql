@@ -13,8 +13,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/db"
-	"omasql/internal/export"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/export"
 )
 
 // exportState tracks the export being set up or running.

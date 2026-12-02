@@ -9,8 +9,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"omasql/internal/db"
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 // box draws a lazygit-style rounded panel with the title in the top border.

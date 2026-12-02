@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"omasql/internal/config"
-	"omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/docker"
 )
 
 var ErrNoEnv = errors.New("no .env file")

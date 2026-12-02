@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 type server struct {

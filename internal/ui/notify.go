@@ -8,8 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"omasql/internal/db"
-	"omasql/internal/notify"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/notify"
 )
 
 // Notifier sends desktop notifications; *notify.System in production.

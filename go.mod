@@ -1,4 +1,4 @@
-module omasql
+module github.com/mattlibera/omasql
 
 go 1.27.3
 

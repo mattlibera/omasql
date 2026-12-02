@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 func TestSQLInserts(t *testing.T) {

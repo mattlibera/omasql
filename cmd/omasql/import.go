@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"omasql/internal/db"
-	"omasql/internal/importer"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/importer"
 )
 
 type importFlags struct {

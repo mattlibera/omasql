@@ -3,7 +3,7 @@ package ui
 import (
 	"strings"
 
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 type item struct {

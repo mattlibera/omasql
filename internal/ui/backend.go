@@ -11,11 +11,11 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"omasql/internal/config"
-	"omasql/internal/db"
-	"omasql/internal/docker"
-	"omasql/internal/secrets"
-	"omasql/internal/sshx"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/secrets"
+	"github.com/mattlibera/omasql/internal/sshx"
 )
 
 // Session is the slice of *db.Session the UI uses, so tests can fake it.

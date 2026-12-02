@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 var (

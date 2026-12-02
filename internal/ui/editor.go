@@ -9,7 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"omasql/internal/theme"
+	"github.com/mattlibera/omasql/internal/theme"
 )
 
 // vimEditor is a small modal (vim-style) text editor for SQL buffers. It

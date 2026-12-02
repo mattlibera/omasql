@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/db"
 )
 
 var users = []db.Column{{Name: "id", Type: "int", PK: true}, {Name: "Name", Type: "varchar(20)"}, {Name: "avatar", Type: "blob"},

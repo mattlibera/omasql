@@ -17,8 +17,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/ssh"
 
-	"omasql/internal/config"
-	"omasql/internal/docker"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/docker"
 )
 
 type DockerAPI interface {

@@ -17,11 +17,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"omasql/internal/config"
-	"omasql/internal/db"
-	"omasql/internal/secrets"
-	"omasql/internal/tunnel"
-	"omasql/internal/ui"
+	"github.com/mattlibera/omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/db"
+	"github.com/mattlibera/omasql/internal/secrets"
+	"github.com/mattlibera/omasql/internal/tunnel"
+	"github.com/mattlibera/omasql/internal/ui"
 )
 
 // openTunnel resolves a connection, serves it on bind:port and checks the

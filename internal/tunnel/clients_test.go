@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"omasql/internal/config"
+	"github.com/mattlibera/omasql/internal/config"
 )
 
 func env(installed map[string]string) Env {
