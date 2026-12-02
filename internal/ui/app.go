@@ -48,6 +48,7 @@ const (
 	modalCommand
 	modalSaveName
 	modalFilter
+	modalPager
 	modalConfirmSQL
 	modalConfirmDelete
 	modalLog
@@ -132,6 +133,8 @@ type Model struct {
 	notifier    Notifier
 	notifyAfter time.Duration
 	termFocus   int // focusUnknown | focusIn | focusOut
+
+	pg pagerState
 }
 
 type pendingConnect struct {
@@ -845,6 +848,9 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openMenu("Copy", m.copyItems()), nil
 		}
 	}
+	if m.focus == panelMain && a == "view_cell" && (m.mainTab == mainData || m.mainTab == mainQuery) {
+		return m.openPager()
+	}
 	if m.focus == panelMain && m.mainTab == mainData && (a == "filter_rows" || a == "sort") {
 		return m.filterSortAction(a)
 	}
@@ -1329,6 +1335,8 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		default:
 			m.modal = modalNone
 		}
+	case modalPager:
+		return m.pagerKey(key)
 	case modalRecord:
 		switch key {
 		case "j", "down":
@@ -1695,6 +1703,9 @@ func (m Model) logLines() []string {
 }
 
 func (m Model) overlay(screen string) string {
+	if m.modal == modalPager {
+		return m.pagerView(screen)
+	}
 	var title string
 	var lines []string
 	mw := min(m.w-4, 80)

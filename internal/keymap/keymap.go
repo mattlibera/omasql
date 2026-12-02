@@ -106,6 +106,7 @@ func Defaults() Keymap {
 			b("page_first", "first page", "<"),
 			b("page_last", "last page", ">"),
 			b("record", "view record", "enter"),
+			b("view_cell", "view cell (pager; JSON pretty-printed)", "K"),
 			b("filter_rows", "filter rows (WHERE)", "f"),
 			b("sort", "sort by column (asc → desc → off)", "s"),
 			b("switch_pane", "results / editor", "tab"),

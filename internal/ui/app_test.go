@@ -1089,3 +1089,56 @@ func TestFilterAndSort(t *testing.T) {
 		t.Fatal("sort should be blocked with staged edits")
 	}
 }
+
+func TestPagerContent(t *testing.T) {
+	text, kind := pagerContent(db.Value{Raw: []byte(`{"a":[1,2],"b":"x"}`)}, "json")
+	if kind != "json" || text != "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": \"x\"\n}" {
+		t.Fatalf("%s %q", kind, text)
+	}
+	if _, kind := pagerContent(db.Value{Raw: []byte(`{not json`)}, "text"); !strings.HasPrefix(kind, "text") {
+		t.Fatal(kind)
+	}
+	if text, kind := pagerContent(db.Value{Raw: []byte("ab\x00"), Binary: true}, "blob"); kind != "binary · 3 B" ||
+		text != "00000000  61 62 00                                          ab." {
+		t.Fatalf("%s %q", kind, text)
+	}
+	if _, kind := pagerContent(db.Value{Null: true}, ""); kind != "null" {
+		t.Fatal(kind)
+	}
+}
+
+func TestPagerOpensScrollsAndCloses(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space", "space", "l") // local, users, name column
+	long := strings.Repeat("line\n", 100)
+	d.m.grid.rows[0][1] = db.Value{Raw: []byte(long)}
+	d.keys("K")
+	if d.m.modal != modalPager || !strings.Contains(d.view(), "users.name · row 1") || !strings.Contains(d.view(), "of 101") {
+		t.Fatalf("pager:\n%s", d.view())
+	}
+	d.keys("G")
+	if d.m.pg.scroll == 0 {
+		t.Fatal("G should scroll to the end")
+	}
+	d.keys("g", "j", "j")
+	if d.m.pg.scroll != 2 {
+		t.Fatal(d.m.pg.scroll)
+	}
+	d.keys("esc")
+	if d.m.modal != modalNone {
+		t.Fatal("esc should close")
+	}
+	// From the x menu too.
+	d.keys("x", "K")
+	if d.m.modal != modalPager {
+		t.Fatal("menu item should open the pager")
+	}
+	d.keys("q")
+	// K in the query editor is the editor's, not the pager's.
+	d.keys("3", "n")
+	d.keys("esc", "K")
+	if d.m.modal == modalPager {
+		t.Fatal("K in the editor must not open the pager")
+	}
+}

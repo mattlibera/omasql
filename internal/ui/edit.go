@@ -300,6 +300,11 @@ func (m Model) cellMenuItems() []menuItem {
 		}}
 	}
 	var items []menuItem
+	if len(g.rows) > 0 {
+		items = append(items, menuItem{key: m.km.Key(keymap.Grid, "view_cell"), label: "View cell", act: func(m Model) (Model, tea.Cmd) {
+			return m.openPager()
+		}})
+	}
 	if m.editBlocked() == "" && len(g.rows) > 0 {
 		null := setVal(db.Value{Null: true}, "Set NULL")
 		null.key = m.km.Key(keymap.Grid, "set_null")

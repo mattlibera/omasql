@@ -45,6 +45,7 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `enter` / `0`, `esc` | into the main view, back out |
 | `[` `]` | Data · Structure · Query · Processes tabs |
 | `:` / `@` | run a SQL one-liner / command log |
+| `K` | view the cell in a pager (JSON pretty-printed) |
 | `f` / `s` | filter rows (`WHERE`, prefilled from the cell) / sort by column |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
