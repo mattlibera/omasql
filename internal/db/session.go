@@ -135,6 +135,7 @@ type Session struct {
 	target Target
 	info   Info
 	log    *cmdLog
+	mc     *mysql.Config // without read-only params
 }
 
 var dialSeq atomic.Int64
@@ -179,23 +180,14 @@ func openDB(ctx context.Context, mc *mysql.Config) (*sql.DB, error) {
 func Open(ctx context.Context, c config.Connection, password string, t Target) (*Session, error) {
 	mc := mysqlConfig(c, password, t)
 	ro := c.IsReadOnly()
-	if ro {
-		mc.Params["transaction_read_only"] = "1"
-	}
-	db, err := openDB(ctx, mc)
-	var me *mysql.MySQLError
-	if ro && errors.As(err, &me) && me.Number == 1193 {
-		delete(mc.Params, "transaction_read_only")
-		mc.Params["tx_read_only"] = "1"
-		db, err = openDB(ctx, mc)
-	}
+	db, err := openPool(ctx, mc, ro)
 	if err != nil {
 		if t.Close != nil {
 			t.Close()
 		}
 		return nil, err
 	}
-	s := &Session{db: db, target: t, info: Info{ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}}
+	s := &Session{db: db, target: t, info: Info{ReadOnly: ro, Target: t.Describe(c)}, log: &cmdLog{}, mc: mc}
 	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&s.info.ServerVersion); err != nil {
 		s.Close()
 		return nil, err
@@ -203,6 +195,40 @@ func Open(ctx context.Context, c config.Connection, password string, t Target) (
 	s.info.IsMariaDB = strings.Contains(strings.ToLower(s.info.ServerVersion), "mariadb")
 	return s, nil
 }
+
+// openPool opens the pool, read-only when ro: every pooled connection gets
+// transaction_read_only (tx_read_only on older MariaDB).
+func openPool(ctx context.Context, base *mysql.Config, ro bool) (*sql.DB, error) {
+	if !ro {
+		return openDB(ctx, base)
+	}
+	mc := base.Clone()
+	mc.Params["transaction_read_only"] = "1"
+	db, err := openDB(ctx, mc)
+	var me *mysql.MySQLError
+	if errors.As(err, &me) && me.Number == 1193 {
+		mc = base.Clone()
+		mc.Params["tx_read_only"] = "1"
+		db, err = openDB(ctx, mc)
+	}
+	return db, err
+}
+
+// WithReadOnly opens a successor session on the same transport with
+// read-only switched. Release (not Close) the old one afterwards, so the
+// shared transport stays up.
+func (s *Session) WithReadOnly(ctx context.Context, ro bool) (*Session, error) {
+	db, err := openPool(ctx, s.mc, ro)
+	if err != nil {
+		return nil, err
+	}
+	n := &Session{db: db, target: s.target, info: s.info, log: s.log, mc: s.mc}
+	n.info.ReadOnly = ro
+	return n, nil
+}
+
+// Release closes the pool but not the transport.
+func (s *Session) Release() error { return s.db.Close() }
 
 func (s *Session) Info() Info { return s.info }
 

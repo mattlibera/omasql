@@ -33,6 +33,8 @@ type Session interface {
 	Processes(ctx context.Context) (db.Result, error)
 	Kill(ctx context.Context, id int64, connection bool) error
 	Close() error
+	// Release closes the session but leaves its transport to a successor.
+	Release() error
 }
 
 type Backend interface {
@@ -46,6 +48,9 @@ type Backend interface {
 	// Discover lists running MySQL containers not covered by saved connections.
 	Discover(ctx context.Context, saved []config.Connection) ([]config.Connection, error)
 	SaveConnection(c config.Connection) error
+	// SetReadOnly returns a successor of s on the same transport with
+	// server-side read-only switched.
+	SetReadOnly(ctx context.Context, s Session, ro bool) (Session, error)
 }
 
 type realBackend struct {
@@ -112,6 +117,14 @@ func (b *realBackend) Connect(ctx context.Context, c config.Connection, pw strin
 		return nil, err
 	}
 	return s, nil
+}
+
+func (b *realBackend) SetReadOnly(ctx context.Context, s Session, ro bool) (Session, error) {
+	ds, ok := s.(*db.Session)
+	if !ok {
+		return nil, errors.New("unsupported session")
+	}
+	return ds.WithReadOnly(ctx, ro)
 }
 
 func (b *realBackend) StartContainer(ctx context.Context, id string) error {

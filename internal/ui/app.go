@@ -49,6 +49,7 @@ const (
 	modalSaveName
 	modalFilter
 	modalPager
+	modalConfirmWrites
 	modalConfirmSQL
 	modalConfirmDelete
 	modalLog
@@ -135,6 +136,8 @@ type Model struct {
 	termFocus   int // focusUnknown | focusIn | focusOut
 
 	pg pagerState
+	// roOverride is set when W flipped read-only away from the config.
+	roOverride bool
 }
 
 type pendingConnect struct {
@@ -384,6 +387,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		return m, nil
 
+	case readOnlyMsg:
+		return m.onReadOnly(msg)
+
 	case tea.FocusMsg:
 		m.termFocus = focusIn
 		return m, nil
@@ -607,6 +613,8 @@ func (m Model) usesInput() bool {
 	switch m.modal {
 	case modalCommand, modalSaveName, modalCellEdit, modalFilter:
 		return true
+	case modalConfirmWrites:
+		return m.writesTarget() != ""
 	case modalCommit:
 		return m.confirmTarget() != ""
 	case modalConfirmSQL:
@@ -644,6 +652,7 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	}
 	c := msg.p.conn
 	m.active, m.sess, m.connecting = &c, msg.sess, ""
+	m.roOverride = false
 	m.database, m.tables = "", nil
 	m.tableList.setItems(nil)
 	m.grid = grid{seq: m.grid.seq + 1}
@@ -964,6 +973,8 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 		} else if l := m.focusedList(); l != nil {
 			l.filter = ""
 		}
+	case "toggle_readonly":
+		return m.toggleReadOnly()
 	case "help":
 		m.modal, m.modalScroll = modalHelp, 0
 	case "log":
@@ -1337,6 +1348,8 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case modalPager:
 		return m.pagerKey(key)
+	case modalConfirmWrites:
+		return m.confirmWritesKey(k)
 	case modalRecord:
 		switch key {
 		case "j", "down":
@@ -1448,10 +1461,17 @@ func (m Model) headerLine() string {
 	if m.active != nil {
 		c := m.active
 		badge := strings.ToUpper(c.Env)
-		if c.IsReadOnly() {
+		color := c.Color
+		switch {
+		case m.roOverride && !c.IsReadOnly():
+			badge += " · WRITES ON"
+			color = "red"
+		case m.roOverride:
+			badge += " · RO (session)"
+		case c.IsReadOnly():
 			badge += " · RO"
 		}
-		s += m.st.Muted.Render(" ─ ") + m.st.Badge(c.Color, "● "+c.DisplayName()+" ["+badge+"]")
+		s += m.st.Muted.Render(" ─ ") + m.st.Badge(color, "● "+c.DisplayName()+" ["+badge+"]")
 		if m.sess != nil {
 			info := m.sess.Info()
 			s += m.st.Muted.Render(" · " + info.Target + " · " + info.ServerVersion)
@@ -1751,6 +1771,9 @@ func (m Model) overlay(screen string) string {
 	case modalFilter:
 		title = "Filter " + m.grid.table
 		lines = []string{m.input.View(), "", m.st.Muted.Render("a WHERE condition · enter apply (empty clears) · esc cancel")}
+	case modalConfirmWrites:
+		title = "Allow writes"
+		lines = m.confirmWritesLines()
 	case modalSaveName:
 		title = "Save query"
 		lines = []string{m.input.View(), "", m.st.Muted.Render("saved as .sql under ~/.config/omasql/queries/" + m.connID())}

@@ -354,6 +354,7 @@ func (m Model) saveQuery(name string) tea.Cmd {
 var editorUniversal = map[string]bool{
 	"help": true, "prev_tab": true, "next_tab": true, "command": true, "log": true,
 	"screen_next": true, "screen_prev": true, "focus_1": true, "focus_2": true, "focus_3": true,
+	"toggle_readonly": true,
 }
 
 func (m Model) onEditorKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {

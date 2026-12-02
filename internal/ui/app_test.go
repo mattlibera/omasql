@@ -29,6 +29,8 @@ type fakeSession struct {
 	procCalls int
 	killed    []string
 	reqs      []db.PageRequest
+	released  bool
+	readOnly  bool
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -149,7 +151,8 @@ func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, e
 	}
 	return p, nil
 }
-func (f *fakeSession) Close() error { return nil }
+func (f *fakeSession) Close() error   { return nil }
+func (f *fakeSession) Release() error { f.released = true; return nil }
 
 type fakeBackend struct {
 	containers []docker.Container
@@ -185,6 +188,11 @@ func (b *fakeBackend) Connect(_ context.Context, c config.Connection, pw string)
 	}
 	b.sess = &fakeSession{rows: 250}
 	return b.sess, nil
+}
+func (b *fakeBackend) SetReadOnly(_ context.Context, s Session, ro bool) (Session, error) {
+	n := &fakeSession{rows: s.(*fakeSession).rows, readOnly: ro}
+	b.sess = n
+	return n, nil
 }
 func (b *fakeBackend) StartContainer(_ context.Context, id string) error {
 	b.started = append(b.started, id)
@@ -1140,5 +1148,48 @@ func TestPagerOpensScrollsAndCloses(t *testing.T) {
 	d.keys("esc", "K")
 	if d.m.modal == modalPager {
 		t.Fatal("K in the editor must not open the pager")
+	}
+}
+
+func TestToggleReadOnly(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("j", "space", "space") // prod (read-only), open users
+	if !strings.Contains(d.view(), "PRODUCTION · RO") {
+		t.Fatal("badge")
+	}
+	d.keys("i")
+	if !strings.Contains(d.view(), "W allows writes") {
+		t.Fatalf("edit should point at W:\n%s", d.view())
+	}
+	first := be.sess
+	// Production needs the database name typed.
+	d.keys("W")
+	if d.m.modal != modalConfirmWrites || !strings.Contains(d.view(), "Type app") {
+		t.Fatalf("confirm:\n%s", d.view())
+	}
+	d.typeText("nope")
+	d.keys("enter")
+	if !d.m.active.IsReadOnly() || be.sess != first {
+		t.Fatal("wrong confirmation must not switch")
+	}
+	d.keys("W")
+	d.typeText("app")
+	d.keys("enter")
+	if d.m.active.IsReadOnly() || !first.released || d.m.sess != Session(be.sess) || be.sess.readOnly {
+		t.Fatal("should be writable on a successor session")
+	}
+	if !strings.Contains(d.view(), "WRITES ON") {
+		t.Fatalf("badge:\n%s", d.view())
+	}
+	d.keys("i")
+	if d.m.modal != modalCellEdit {
+		t.Fatal("editing should work now")
+	}
+	d.keys("esc")
+	// Back to read-only without asking.
+	d.keys("W")
+	if !d.m.active.IsReadOnly() || !be.sess.readOnly || !strings.Contains(d.view(), "PRODUCTION · RO") || strings.Contains(d.view(), "WRITES ON") {
+		t.Fatalf("back to RO:\n%s", d.view())
 	}
 }

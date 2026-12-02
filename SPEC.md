@@ -230,7 +230,7 @@ omasql should feel like a sibling of lazygit and lazydocker. If you know lazygit
 
 The rules are driven by each connection's `env`:
 
-- `production` turns on `readonly` by default. Toggling it off lasts for the session only and turns the badge red.
+- `production` turns on `readonly` by default. `W` toggles it for the session only. Turning writes on asks first: on `production` you type the database name, elsewhere it's `y`. The badge then turns red (`WRITES ON`). Turning read-only back on doesn't ask. The pool is reopened on the same transport (an SSH tunnel stays up), so the server enforces whichever mode is active.
 - **Unsafe statements are guarded on every connection:** `UPDATE`/`DELETE` without `WHERE`, and `DROP`/`TRUNCATE`/`ALTER`. On `staging`/`production` these require typing the database name to confirm. On `local` the confirmation is a single `y`.
 - Every write shows the SQL before it runs (see §4.3). Nothing executes behind your back.
 - Sessions on production set `SET SESSION TRANSACTION READ ONLY` when readonly, so the server enforces it too.
@@ -247,6 +247,7 @@ omasql .                       # TUI, project-detected connection
 omasql ls [--json]             # list connections
 omasql test <conn>             # connectivity check with transport diagnostics
 omasql exec <conn> "<sql>" [--format table|csv|json|tsv]   # also reads SQL from stdin
+omasql add / edit / rm <conn>  # not built yet: `e` in [1] opens connections.toml
 omasql dump <conn> [tables…]   # wraps mysqldump/mariadb-dump over the same transport
 omasql tunnel <conn>           # expose the resolved connection on a local port, print it
 omasql shell <conn>            # hand off to mycli/mariadb CLI over the same transport

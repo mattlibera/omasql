@@ -50,6 +50,24 @@ func TestOpenAndReadOnly(t *testing.T) {
 		if _, err := ro.DB().Exec("UPDATE fixture.users SET name = name WHERE id = 1"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "read") {
 			t.Errorf("%s: write on read-only session: %v", s.name, err)
 		}
+		// Toggling: writes work on the successor, and back again.
+		rw, err := ro.WithReadOnly(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ro.Release()
+		if _, err := rw.DB().Exec("UPDATE fixture.users SET name = name WHERE id = 1"); err != nil || rw.Info().ReadOnly {
+			t.Errorf("%s: writable successor: %v", s.name, err)
+		}
+		ro2, err := rw.WithReadOnly(context.Background(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rw.Release()
+		if _, err := ro2.DB().Exec("UPDATE fixture.users SET name = name WHERE id = 1"); err == nil || !ro2.Info().ReadOnly {
+			t.Errorf("%s: back to read-only should block writes", s.name)
+		}
+		ro2.Close()
 	}
 }
 

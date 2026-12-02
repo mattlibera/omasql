@@ -45,7 +45,7 @@ func (m Model) editBlocked() string {
 	case g.cols == nil || g.loading:
 		return "still loading"
 	case m.active != nil && m.active.IsReadOnly():
-		return "this connection is read-only (env = " + m.active.Env + "); set readonly = false in connections.toml to allow edits"
+		return fmt.Sprintf("read-only (env = %s): %s allows writes for this session", m.active.Env, m.km.Key(keymap.Universal, "toggle_readonly"))
 	case g.kind == "view":
 		return "views are read-only"
 	case len(db.PrimaryKey(g.cols)) == 0:
