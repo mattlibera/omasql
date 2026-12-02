@@ -252,7 +252,7 @@ func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, 
 }
 
 func newExecCmd() *cobra.Command {
-	var format string
+	var format, nullText string
 	var yes bool
 	c := &cobra.Command{
 		Use:   "exec <connection-id> [sql]",
@@ -295,7 +295,7 @@ func newExecCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%d rows affected\n", r.Affected)
 					continue
 				}
-				if err := writeResult(out, format, r); err != nil {
+				if err := writeResult(out, format, nullText, r); err != nil {
 					return err
 				}
 				if r.Truncated {
@@ -306,14 +306,18 @@ func newExecCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringVarP(&format, "format", "f", "table", "table | csv | tsv | json")
+	c.Flags().StringVar(&nullText, "null", `\N`, "how csv/tsv write NULL (table shows NULL, and 'NULL' for the string)")
 	c.Flags().BoolVar(&yes, "yes", false, "allow destructive statements (DROP, TRUNCATE, ALTER, UPDATE/DELETE without WHERE)")
 	return c
 }
 
-func writeResult(w io.Writer, format string, r db.Result) error {
+// writeResult prints r. NULL must stay distinguishable from the string
+// 'NULL': csv/tsv write nullText (default \N, as LOAD DATA reads it) and the
+// table quotes a literal 'NULL' string.
+func writeResult(w io.Writer, format, nullText string, r db.Result) error {
 	cell := func(v db.Value) string {
 		if v.Null {
-			return "NULL"
+			return nullText
 		}
 		if v.Binary {
 			return fmt.Sprintf("0x%x", v.Raw)
@@ -359,6 +363,9 @@ func writeResult(w io.Writer, format string, r db.Result) error {
 			rec := make([]string, len(row))
 			for i, v := range row {
 				rec[i] = ui.CellText(v)
+				if !v.Null && !v.Binary && strings.EqualFold(string(v.Raw), "null") {
+					rec[i] = "'" + string(v.Raw) + "'"
+				}
 			}
 			fmt.Fprintln(tw, strings.Join(rec, "\t"))
 		}

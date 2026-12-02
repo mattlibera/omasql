@@ -146,7 +146,7 @@ func (g *grid) apply(k pageKind, req db.PageRequest, p db.Page) {
 			g.hasNext = p.HasMore
 		}
 		g.cur = min(cur, max(0, len(g.rows)-1))
-		g.computeWidths()
+		g.growWidths()
 		return
 	}
 	g.lastReq, g.lastKind = req, k
@@ -180,7 +180,19 @@ func (g *grid) apply(k pageKind, req db.PageRequest, p db.Page) {
 	if k == pagePrev || k == pageLast {
 		g.cur = max(0, len(g.rows)-1)
 	}
+	g.growWidths()
+}
+
+// growWidths recomputes widths for a new page of the same table without
+// letting columns shrink, so the layout doesn't jump while paging.
+func (g *grid) growWidths() {
+	old := g.widths
 	g.computeWidths()
+	if len(old) == len(g.widths) {
+		for i := range old {
+			g.widths[i] = max(g.widths[i], old[i])
+		}
+	}
 }
 
 func (g *grid) computeWidths() {

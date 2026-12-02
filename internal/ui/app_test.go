@@ -1294,3 +1294,13 @@ func TestImportedConnectionsDedupAndSave(t *testing.T) {
 		t.Fatal(s.ID)
 	}
 }
+
+func TestWidthsDontShrinkWhilePaging(t *testing.T) {
+	g := &grid{cols: []db.Column{{Name: "v"}}, limit: 2}
+	g.apply(pageFirst, db.PageRequest{}, db.Page{Rows: [][]db.Value{{{Raw: []byte("a long value here")}}}, Keyset: true})
+	w := g.widths[0]
+	g.apply(pageNext, db.PageRequest{}, db.Page{Rows: [][]db.Value{{{Raw: []byte("x")}}}, Keyset: true})
+	if g.widths[0] != w {
+		t.Fatalf("shrank %d -> %d", w, g.widths[0])
+	}
+}

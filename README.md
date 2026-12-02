@@ -79,7 +79,7 @@ If you run omasql inside tmux, add `set -g focus-events on` to your tmux config 
 omasql [connection]              # TUI
 omasql ls [--json]               # saved connections
 omasql test <connection>         # check a connection
-omasql exec <connection> "sql"   # -f table|csv|tsv|json; --yes for destructive SQL
+omasql exec <connection> "sql"   # -f table|csv|tsv|json (csv/tsv write NULL as \N, --null to change); --yes for destructive SQL
 omasql tunnel <connection>       # forward a local port to it (docker/ssh/socket); -p to pick the port
 omasql shell <connection>        # mycli, mariadb or mysql over that tunnel; args after -- go to the client
 omasql dump <connection> [tables…] [-- mysqldump args]   # SQL to stdout
