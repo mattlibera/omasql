@@ -1278,3 +1278,19 @@ func TestMouse(t *testing.T) {
 		t.Fatal("mouse off should ignore clicks")
 	}
 }
+
+func TestImportedConnectionsDedupAndSave(t *testing.T) {
+	cnf := []config.Connection{
+		{ID: "mycnf", Transport: config.TCP, Host: "127.0.0.1", Port: 3306, User: "root"},
+		{ID: "mycnf-prod", Transport: config.TCP, Host: "db.prod", Port: 3306, User: "ro"},
+	}
+	saved := []config.Connection{{ID: "local", Transport: config.TCP, Host: "127.0.0.1", Port: 3306, User: "root"}}
+	got := uncovered(cnf, saved)
+	if len(got) != 1 || got[0].ID != "mycnf-prod" {
+		t.Fatalf("%+v", got)
+	}
+	u, _ := config.ParseURL("mysql://app@db.example.com:3307/shop")
+	if s := SavableConnection(u); s.ID != "app-db-example-com-3307-shop" {
+		t.Fatal(s.ID)
+	}
+}

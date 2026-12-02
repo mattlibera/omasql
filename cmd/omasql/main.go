@@ -44,7 +44,7 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "omasql [connection-id | project-dir]",
+		Use:           "omasql [connection-id | project-dir | mysql://url]",
 		Short:         "A lazygit-style MySQL/MariaDB client for the terminal",
 		Version:       version,
 		Args:          cobra.MaximumNArgs(1),
@@ -55,7 +55,13 @@ func newRootCmd() *cobra.Command {
 			var extra []config.Connection
 			if len(args) == 1 {
 				initial = args[0]
-				if isDir(args[0]) {
+				if config.IsURL(args[0]) {
+					c, err := config.ParseURL(args[0])
+					if err != nil {
+						return err
+					}
+					extra, initial = []config.Connection{c}, c.ID
+				} else if isDir(args[0]) {
 					c, err := projectConnection(cmd.Context(), args[0])
 					if err != nil {
 						return err
@@ -211,6 +217,9 @@ func newLsCmd() *cobra.Command {
 
 // findConnection resolves a saved connection id or a project directory.
 func findConnection(ctx context.Context, id string) (config.Connection, error) {
+	if config.IsURL(id) {
+		return config.ParseURL(id)
+	}
 	if isDir(id) {
 		return projectConnection(ctx, id)
 	}

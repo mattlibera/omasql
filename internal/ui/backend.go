@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,14 +138,38 @@ func (b *realBackend) StartContainer(ctx context.Context, id string) error {
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 
 func (b *realBackend) Discover(ctx context.Context, saved []config.Connection) ([]config.Connection, error) {
-	if b.docker == nil {
-		return nil, nil
+	var out []config.Connection
+	if b.docker != nil {
+		// No daemon or no permission: just show nothing.
+		if found, err := b.docker.Discover(ctx); err == nil {
+			out = discovered(found, saved)
+		}
 	}
-	found, err := b.docker.Discover(ctx)
-	if err != nil {
-		return nil, nil // no daemon or no permission: just show nothing
+	cnf, _ := config.ParseMyCnf(config.MyCnfPath())
+	return append(out, uncovered(cnf, saved)...), nil
+}
+
+// uncovered drops imported connections that a saved one already reaches
+// (same endpoint and user).
+func uncovered(imported, saved []config.Connection) []config.Connection {
+	key := func(c config.Connection) string {
+		if c.Transport == config.Socket {
+			return "sock " + c.Socket + " " + c.User
+		}
+		return fmt.Sprintf("tcp %s:%d %s", c.Host, c.Port, c.User)
 	}
-	return discovered(found, saved), nil
+	have := map[string]bool{}
+	for _, c := range saved {
+		have[key(c)] = true
+		have[c.ID] = true
+	}
+	var out []config.Connection
+	for _, c := range imported {
+		if !have[key(c)] && !have[c.ID] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // discovered turns containers into ephemeral connections, skipping any a
@@ -211,6 +236,9 @@ func (b *realBackend) SaveConnection(c config.Connection) error {
 
 // SavableConnection tidies an ephemeral connection's id and name for saving.
 func SavableConnection(c config.Connection) config.Connection {
+	if id, ok := strings.CutPrefix(c.ID, "url:"); ok {
+		c.ID = strings.Trim(unsafeID.ReplaceAllString(id, "-"), "-")
+	}
 	if id, ok := strings.CutPrefix(c.ID, "project:"); ok {
 		c.ID = unsafeID.ReplaceAllString(id, "-")
 		c.Name = strings.TrimSuffix(c.Name, " (.env)")

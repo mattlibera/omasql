@@ -82,7 +82,11 @@ container = "shop-mysql-1"       # or match by label:
 
 - **Docker auto-discovery.** `[1]` lists running `mysql`/`mariadb`/`percona` containers that no saved connection already covers (a saved docker connection resolving to it, or a saved tcp connection to its published port) as dim "unsaved docker" entries. Credentials come from the container env, root first (`MYSQL_ROOT_PASSWORD`, `MYSQL_USER`/`MYSQL_PASSWORD`, `MYSQL_DATABASE`, `MARIADB_*`). `space` connects; `s` appends it to `connections.toml` with `password = "cmd:docker exec <container> printenv <VAR>"`, so no secret is written. `R` rediscovers.
 - **Project detection.** `omasql .` (or any directory path; also `omasql test .` / `omasql exec .`) reads the project's `.env` (`DB_URL`, or `DB_CONNECTION`/`DB_HOST`/`DB_PORT`/`DB_DATABASE`/`DB_USERNAME`/`DB_PASSWORD`/`DB_SOCKET`) and opens an unsaved connection. A non-local `DB_HOST` such as Sail's `mysql` resolves to the running compose service from that directory. `s` in `[1]` saves it, with the password going to the keyring. It never writes to `.env`, and only runs when you ask for a directory, never automatically.
-- **Imports:** `~/.my.cnf` / `[client]` groups, `.env`, and a URL form (`mysql://user@host:port/db`). TablePlus exports are encrypted, so importing from TablePlus is out of scope.
+- **Imports:**
+  - `~/.my.cnf`: `[client]`, with `[mysql]` filling gaps, and each `[client<suffix>]` group appear in `[1]` as unsaved entries, like discovered containers. `s` saves one, and its password goes to the keyring. `host=localhost` means the socket, as with the mysql client. Entries that a saved connection already reaches are hidden.
+  - `.env`: covered by `omasql .`.
+  - URLs: `mysql://user[:pass]@host:port/db?ssl=…&socket=…` works anywhere a connection id does (TUI, `exec`, `tunnel`, …).
+  - TablePlus exports are encrypted, so importing from TablePlus is out of scope.
 
 ## 4. UI
 
