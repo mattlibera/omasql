@@ -46,6 +46,29 @@ func TestParseSource(t *testing.T) {
 			t.Errorf("%q: should not be editable", q)
 		}
 	}
+	// SQL the server reads differently from a naive tokenizer: each hides
+	// a UNION (or a history clause) the server would run.
+	tricky := []struct {
+		d   Dialect
+		sql string
+	}{
+		{MySQL, "SELECT id, name FROM t WHERE id=1--1 UNION SELECT id, name FROM u"},
+		{MySQL, `SELECT id FROM t WHERE a = 'a\' UNION SELECT id FROM u -- '`},
+		{MySQL, "SELECT * FROM t FOR SYSTEM_TIME ALL"},
+		{Postgres, "SELECT id, name FROM t WHERE true /* /* */ ' */ UNION SELECT id, name FROM u -- '"},
+		{Postgres, `SELECT id, name FROM t WHERE a = E'\'' UNION SELECT id, name FROM u WHERE b = ''`},
+		{Postgres, "SELECT id FROM t WHERE a = 'x' /* union */ UNION ALL SELECT id FROM u"},
+	}
+	for _, c := range tricky {
+		if _, why := ParseSource(c.d, c.sql); why == "" {
+			t.Errorf("%q: should not be editable", c.sql)
+		}
+	}
+	for _, q := range []string{"SELECT id FROM t FOR UPDATE", "SELECT id FROM t FOR SHARE", "SELECT id FROM t FOR NO KEY UPDATE", "SELECT id FROM t WHERE a = 1 -- note\n"} {
+		if _, why := ParseSource(Postgres, q); why != "" {
+			t.Errorf("%q: %s", q, why)
+		}
+	}
 }
 
 func TestSourceMap(t *testing.T) {
@@ -95,6 +118,16 @@ func TestSourceMap(t *testing.T) {
 		if got, why := s.Map(MySQL, cols, c.result); why == "" {
 			t.Errorf("%q: should not map, got %v", c.sql, got)
 		}
+	}
+	// Postgres: bare user / current_date are functions, not columns.
+	acc := []Column{{Name: "user", PK: true}, {Name: "name"}}
+	s0, _ := ParseSource(Postgres, `SELECT user, name FROM accounts`)
+	if got, why := s0.Map(Postgres, acc, []string{"user", "name"}); why == "" {
+		t.Errorf("bare user mapped to the column: %v", got)
+	}
+	s1, _ := ParseSource(MySQL, "SELECT id, current_date FROM users")
+	if got, _ := s1.Map(MySQL, append(cols, Column{Name: "current_date"}), []string{"id", "current_date"}); len(got) == 2 && got[1] >= 0 {
+		t.Errorf("current_date mapped to a column: %v", got)
 	}
 	// Postgres: case matters for quoted names.
 	s, _ := ParseSource(Postgres, `SELECT "ID", name FROM users`)

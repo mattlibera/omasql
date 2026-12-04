@@ -37,8 +37,8 @@ type queryState struct {
 	startedAt    time.Time
 	results      []db.Result // one per statement from the last run
 	resIdx       int
-	runDB        string              // database (schema) selected when the last run started
 	srcs         map[int]*resultEdit // per result: can it be edited
+	joined       bool                // result edits went into the editor's transaction
 }
 
 type pendingRun struct {
@@ -226,10 +226,7 @@ func (m Model) execRun(sql string, all bool) (Model, tea.Cmd) {
 	m.q.running, m.q.cancel = true, cancel
 	m.q.startedAt = time.Now()
 	m.q.runSeq++
-	m.q.srcs, m.q.runDB = nil, m.database
-	if m.q.runDB == "" && m.active != nil {
-		m.q.runDB = m.active.Database
-	}
+	m.q.srcs = nil
 	m.q.res.setMessage(m.st.Muted.Render("running… (ctrl+c to cancel)"))
 	seq, sess, connID := m.q.runSeq, m.sess, m.connID()
 	return m, func() tea.Msg {

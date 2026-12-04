@@ -1066,6 +1066,13 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 	if g := m.staged(); g != nil && (a == "connect" || a == "enter") && m.focus == panelConns {
 		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit or discard them before switching connection", g.pending(), g.table)), nil
 	}
+	if a == "switch_db" && (m.q.res.pending() > 0 || m.q.running) {
+		if m.q.running {
+			return m.flashErr("a statement is running — wait for it before switching database"), nil
+		}
+		return m.flashErr(fmt.Sprintf("%d staged changes in the results — commit (%s) or discard (%s) first",
+			m.q.res.pending(), m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
+	}
 	if guarded[a] && m.grid.pending() > 0 && !(a == "refresh" && m.focus != panelTables && m.focus != panelMain) {
 		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit (%s) or discard (%s) first",
 			m.grid.pending(), m.grid.table, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil

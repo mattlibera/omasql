@@ -1,6 +1,7 @@
 package db
 
 import (
+	"regexp"
 	"strings"
 )
 
@@ -41,7 +42,8 @@ func tokens(d Dialect, s string) ([]tok, bool) {
 		c := s[i]
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-		case c == '-' && strings.HasPrefix(s[i:], "--"), c == '#' && !pg:
+		case c == '-' && strings.HasPrefix(s[i:], "--") && (pg || i+2 >= len(s) || s[i+2] <= ' '), c == '#' && !pg:
+			// MySQL needs whitespace after "--" (1--1 is 1 - -1).
 			if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
 				i += j
 			} else {
@@ -51,17 +53,32 @@ func tokens(d Dialect, s string) ([]tok, bool) {
 			if !pg && (strings.HasPrefix(s[i:], "/*!") || strings.HasPrefix(s[i:], "/*M!")) {
 				return nil, false
 			}
-			if j := strings.Index(s[i+2:], "*/"); j >= 0 {
-				i += j + 3
-			} else {
-				i = len(s)
+			// Postgres comments nest; MySQL's don't.
+			depth, j := 1, i+2
+			for j < len(s) && depth > 0 {
+				switch {
+				case pg && strings.HasPrefix(s[j:], "/*"):
+					depth++
+					j += 2
+				case strings.HasPrefix(s[j:], "*/"):
+					depth--
+					j += 2
+				default:
+					j++
+				}
 			}
+			i = j - 1
 		case c == '`' && !pg, c == '"' && pg:
 			j := skipQuoted(s, i, c, false)
 			out = append(out, tok{'q', strings.ReplaceAll(s[i+1:min(j, len(s))], string([]byte{c, c}), string(c))})
 			i = j
 		case c == '\'' || c == '"':
 			j := skipQuoted(s, i, c, !pg)
+			// Whether a backslash escapes depends on server settings
+			// (NO_BACKSLASH_ESCAPES, E'' strings): don't guess.
+			if strings.ContainsRune(s[i:min(j+1, len(s))], '\\') {
+				return nil, false
+			}
 			out = append(out, tok{'s', s[i:min(j+1, len(s))]})
 			i = j
 		case c == '$' && pg:
@@ -104,6 +121,11 @@ func ParseSource(d Dialect, stmt string) (ResultSource, string) {
 	}
 	if len(ts) == 0 || !ts[0].is("SELECT") {
 		return ResultSource{}, notSingleTable
+	}
+	// Backstop: a set operation anywhere, even where the tokenizer saw a
+	// comment or a string, refuses.
+	if setOp.MatchString(stmt) {
+		return ResultSource{}, "results of a UNION can't be edited"
 	}
 	// Depth-0 checks over the whole statement.
 	depth := 0
@@ -211,9 +233,28 @@ func ParseSource(d Dialect, stmt string) (ResultSource, string) {
 	case rest[0].kind == 'w' && join[strings.ToUpper(rest[0].text)]:
 		return ResultSource{}, "results of joins can't be edited"
 	case rest[0].kind == 'w' && clause[strings.ToUpper(rest[0].text)]:
+		// FOR only as a locking clause (not MariaDB's FOR SYSTEM_TIME).
+		for i, t := range rest {
+			if t.is("FOR") && (i+1 >= len(rest) || !(rest[i+1].is("UPDATE") || rest[i+1].is("SHARE") || rest[i+1].is("NO") || rest[i+1].is("KEY"))) {
+				return ResultSource{}, notSingleTable
+			}
+		}
 		return src, ""
 	}
 	return ResultSource{}, notSingleTable
+}
+
+var setOp = regexp.MustCompile(`(?i)\b(UNION|INTERSECT|EXCEPT)\b`)
+
+// niladic reports a bare word that's a function or literal, not a column.
+func niladic(d Dialect, w string) bool {
+	switch strings.ToUpper(w) {
+	case "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "TRUE", "FALSE", "NULL", "CURRENT_USER":
+		return true
+	case "USER", "SESSION_USER", "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_CATALOG", "SYSTEM_USER":
+		return d == Postgres
+	}
+	return false
 }
 
 // fold applies Postgres's lower-casing of unquoted identifiers.
@@ -236,6 +277,9 @@ func parseItem(d Dialect, ts []tok) selItem {
 		if len(ts) >= 3 && isP(ts[1], ".") && ts[2].ident() {
 			it.qual, it.qualQuoted = fold(d, ts[0]), ts[0].kind == 'q'
 			ts = ts[2:]
+		}
+		if it.qual == "" && ts[0].kind == 'w' && niladic(d, ts[0].text) {
+			return selItem{expr: true} // current_date, user (Postgres), …
 		}
 		it.col, it.colQuoted = fold(d, ts[0]), ts[0].kind == 'q'
 		ts = ts[1:]

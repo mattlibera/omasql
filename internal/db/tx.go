@@ -286,15 +286,7 @@ func isBadConn(err error) bool {
 // connection c, and reports whether c is broken.
 func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int64, err error) (broken bool) {
 	if s.isPG() {
-		var status byte
-		closed := false
-		c.Raw(func(dc any) error {
-			if sc, ok := dc.(*stdlib.Conn); ok {
-				pc := sc.Conn().PgConn()
-				status, closed = pc.TxStatus(), pc.IsClosed()
-			}
-			return nil
-		})
+		status, closed := pgTxStatus(c)
 		if closed || isBadConn(err) {
 			s.txSet(false, false, lostClosed)
 			return true
@@ -357,4 +349,17 @@ func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int
 		s.txRecord(stmt, affected)
 	}
 	return false
+}
+
+// pgTxStatus is the Postgres connection's transaction status ('I' idle,
+// 'T' in a transaction, 'E' failed) and whether it is closed.
+func pgTxStatus(c *sql.Conn) (status byte, closed bool) {
+	c.Raw(func(dc any) error {
+		if sc, ok := dc.(*stdlib.Conn); ok {
+			pc := sc.Conn().PgConn()
+			status, closed = pc.TxStatus(), pc.IsClosed()
+		}
+		return nil
+	})
+	return status, closed
 }

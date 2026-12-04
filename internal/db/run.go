@@ -26,6 +26,9 @@ type Result struct {
 	Affected     int64
 	LastInsertID int64
 	Took         time.Duration
+	// Database is the database (schema, on Postgres) unqualified names
+	// resolved in when it ran ("" = none selected).
+	Database string
 }
 
 // Run executes one statement on a dedicated connection. Cancelling ctx sends
@@ -167,11 +170,15 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) 
 	if s.isPG() {
 		killSQL = "SELECT pg_cancel_backend(%d)"
 	}
+	s.mu.Lock()
+	useDB := s.use
+	s.mu.Unlock()
 	if use := s.useSQL(); use != "" && !skipUse {
 		if _, err := conn.ExecContext(ctx, use); err != nil {
 			return Result{}, err
 		}
 	}
+	defer func() { res.Database = useDB }()
 	done := make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(done) }) }

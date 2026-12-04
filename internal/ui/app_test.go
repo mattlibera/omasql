@@ -50,14 +50,24 @@ type fakeSession struct {
 	pg        bool
 	closed    bool
 
-	selects  map[string]db.Result // SELECT results by statement text
-	inEditor []db.Statement       // ApplyInEditor batches
-	applyErr error
+	selects   map[string]db.Result // SELECT results by statement text
+	inEditor  []db.Statement       // ApplyInEditor batches
+	applyErr  error
+	colsAsked []string
 }
 
-func (f *fakeSession) ApplyInEditor(_ context.Context, stmts []db.Statement) error {
+func (f *fakeSession) ResultColumns(ctx context.Context, database, table string, qualified bool) ([]db.Column, error) {
+	f.colsAsked = append(f.colsAsked, database+"."+table)
+	return f.Columns(ctx, database, table)
+}
+
+func (f *fakeSession) ApplyInEditor(_ context.Context, stmts []db.Statement, join bool) error {
 	if f.applyErr != nil {
 		return f.applyErr
+	}
+	if !join {
+		f.applied = append(f.applied, stmts...)
+		return nil
 	}
 	if !f.tx.Open {
 		f.tx = db.TxState{Open: true, Since: time.Now()}
@@ -159,7 +169,7 @@ func (f *fakeSession) Run(ctx context.Context, stmt string) (db.Result, error) {
 func (f *fakeSession) run(_ context.Context, stmt string) (db.Result, error) {
 	f.ran = append(f.ran, stmt)
 	if r, ok := f.selects[strings.TrimSpace(stmt)]; ok {
-		r.SQL = stmt
+		r.SQL, r.Database = stmt, f.used
 		return r, nil
 	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(stmt)), "select") {

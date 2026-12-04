@@ -74,9 +74,11 @@ func (m *Model) sourceCmd() tea.Cmd {
 	if why != "" {
 		return nil
 	}
+	// Unqualified names resolved in the database the statement ran in.
 	e.schema, e.table = src.Schema, src.Table
-	if e.schema == "" {
-		e.schema = m.q.runDB
+	qualified := e.schema != ""
+	if !qualified {
+		e.schema = r.Database
 	}
 	if e.schema == "" {
 		e.why = "no database selected"
@@ -87,7 +89,7 @@ func (m *Model) sourceCmd() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		cols, err := sess.Columns(ctx, schema, table)
+		cols, err := sess.ResultColumns(ctx, schema, table, qualified)
 		return resultSourceMsg{sess: sess, seq: seq, idx: i, cols: cols, err: err}
 	}
 }
@@ -100,7 +102,7 @@ func (m Model) onResultSource(msg resultSourceMsg) Model {
 	e.loading = false
 	switch {
 	case msg.err != nil:
-		e.why = "can't read " + e.table + "'s columns: " + oneLine(msg.err.Error())
+		e.why = "can't edit " + e.table + ": " + oneLine(msg.err.Error())
 	case len(msg.cols) == 0:
 		e.why = "can't find table " + e.table
 	default:
@@ -249,12 +251,9 @@ func (m Model) applyResultCommit() (Model, tea.Cmd) {
 	return m, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		var err error
-		if joins {
-			err = sess.ApplyInEditor(ctx, stmts)
-		} else {
-			err = sess.ApplyChanges(ctx, stmts)
-		}
+		// On the editor's connection either way, so the edits reach the rows
+		// it showed (temporary tables, session settings).
+		err := sess.ApplyInEditor(ctx, stmts, joins)
 		return resultCommitDoneMsg{sess: sess, seq: seq, idx: idx, n: len(stmts), joins: joins, err: err, tx: sess.Tx()}
 	}
 }
@@ -272,6 +271,7 @@ func (m Model) onResultCommitDone(msg resultCommitDoneMsg) (Model, tea.Cmd) {
 		return m.showError(fmt.Errorf("%w\n\nYour staged changes are still there.", msg.err)), txCmd
 	}
 	if msg.joins {
+		m.q.joined = true
 		m.flash = m.st.Ok.Render(fmt.Sprintf("%d statements added to the transaction — %s commits it",
 			msg.n, m.km.Key(keymap.Grid, "commit")))
 	} else {
@@ -313,10 +313,15 @@ func (m Model) onResultRefresh(msg resultRefreshMsg) (Model, tea.Cmd) {
 		return m, txCmd
 	}
 	cur, col, top, left := m.q.res.cur, m.q.res.col, m.q.res.top, m.q.res.left
-	msg.res.SQL = m.q.results[msg.idx].SQL
+	prev := m.q.results[msg.idx]
+	msg.res.SQL = prev.SQL
 	m.q.results[msg.idx] = msg.res
 	if e := m.q.srcs[msg.idx]; e != nil && e.why == "" && !e.loading {
 		e.colMap, e.why = e.src.Map(m.dialect(), e.cols, msg.res.Columns)
+		if e.src.Schema == "" && msg.res.Database != prev.Database {
+			// The rows now come from another database's table.
+			e.why = "the selected database changed since this ran — run it again"
+		}
 	}
 	m.showResult(msg.idx)
 	g := &m.q.res

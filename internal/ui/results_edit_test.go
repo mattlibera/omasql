@@ -139,3 +139,42 @@ func TestResultEditGuards(t *testing.T) {
 		t.Errorf("discard: pending %d rollbacks %d", d.m.q.res.pending(), be.sess.rollbacks)
 	}
 }
+
+func TestResultEditSwitchDBRefused(t *testing.T) {
+	d, _ := connectWithResult(t, false, "SELECT * FROM users", usersResult())
+	d.editName("zed")
+	d.keys("2", "D")
+	if d.m.modal == modalDBPicker || !strings.Contains(d.m.flash, "staged changes") {
+		t.Errorf("switching database with staged result edits: modal %d flash %q", d.m.modal, d.m.flash)
+	}
+}
+
+func TestResultEditUsesRunDatabase(t *testing.T) {
+	d, be := connectWithResult(t, false, "SELECT * FROM users", usersResult())
+	if len(be.sess.colsAsked) != 1 || be.sess.colsAsked[0] != "app.users" {
+		t.Fatalf("columns asked for %v", be.sess.colsAsked)
+	}
+	d.editName("zed")
+	d.keys("c")
+	be.sess.used = "other" // the selection changed before the re-run
+	d.keys("y")
+	d.keys("i")
+	if d.m.modal == modalCellEdit || !strings.Contains(d.m.flash, "database changed") {
+		t.Errorf("result from another database still editable: modal %d flash %q", d.m.modal, d.m.flash)
+	}
+}
+
+func TestResultEditRollbackRefreshes(t *testing.T) {
+	d, be := connectWithResult(t, true, "SELECT * FROM users", usersResult())
+	d.editName("zed")
+	d.keys("c", "y")
+	ran := len(be.sess.ran)
+	d.keys("D")
+	if d.m.modal != modalTxRollback {
+		t.Fatalf("D: modal %d", d.m.modal)
+	}
+	d.keys("y")
+	if be.sess.rollbacks != 1 || len(be.sess.ran) != ran+1 || be.sess.ran[ran] != "SELECT * FROM users" {
+		t.Errorf("rollback %d, ran after %v", be.sess.rollbacks, be.sess.ran[ran:])
+	}
+}

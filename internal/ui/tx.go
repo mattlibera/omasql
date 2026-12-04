@@ -235,6 +235,13 @@ func (m Model) onTxDone(msg txDoneMsg) (tea.Model, tea.Cmd) {
 	after := m.txAfter
 	m.txAfter = nil
 	m, cmd := m.applyTx(msg.tx)
+	if msg.err == nil && m.q.joined {
+		// Result edits ended with the transaction: show what's there now.
+		m.q.joined = false
+		if !msg.commit && !m.q.running && m.q.current() != nil && m.q.current().HasRows {
+			cmd = tea.Batch(cmd, m.refreshResult(m.q.resIdx))
+		}
+	}
 	switch {
 	case msg.err != nil:
 		return m.showError(msg.err), cmd

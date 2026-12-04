@@ -181,69 +181,117 @@ func (s *Session) ApplyChanges(ctx context.Context, stmts []Statement) error {
 // nothing until it is rolled back.
 var ErrTxFailed = errors.New("the transaction has failed — roll it back first")
 
-// ApplyInEditor runs result edits inside the editor's transaction (BEGIN
-// first when none is open), within a savepoint: when any UPDATE/DELETE
-// doesn't match exactly one row, the batch is undone and whatever the
-// transaction did before stays. The statements count as its writes.
-func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement) (err error) {
-	c, _, release, err := s.conn(ctx, true)
+// ApplyInEditor runs result edits on the editor's connection, so they see
+// what the editor's statements saw (temporary tables, session settings).
+// join: inside the editor's transaction (BEGIN first when none is open),
+// within a savepoint, counted as its writes; when any UPDATE/DELETE doesn't
+// match exactly one row the batch is undone and whatever the transaction did
+// before stays. !join: in a transaction of their own, committed at the end.
+func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join bool) (err error) {
+	c, id, release, err := s.conn(ctx, true)
 	if err != nil {
 		return err
 	}
 	defer func() { release(err) }()
 	open, failed := s.txPeek()
-	if failed {
+	switch {
+	case failed:
 		return ErrTxFailed
+	case open && !join:
+		return errors.New("the editor has an open transaction")
 	}
-	exec := func(q string, args ...any) (sql.Result, error) { return c.ExecContext(ctx, q, args...) }
-	logged := func(q string, args ...any) error {
+	bg := context.Background() // statements are cancelled through KILL, so the connection survives
+	logged := func(q string) error {
 		t0 := time.Now()
-		_, err := c.ExecContext(ctx, q, args...)
+		_, err := c.ExecContext(bg, q)
 		s.log.add(q, time.Since(t0), err)
 		return err
 	}
-	broken := func(err error) error {
+	// settle reads back what the server did to the transaction.
+	settle := func(err error) error {
 		if isBadConn(err) {
 			s.txSet(false, false, lostClosed)
+			return err
+		}
+		if s.isPG() {
+			status, closed := pgTxStatus(c)
+			switch {
+			case closed:
+				s.txSet(false, false, lostClosed)
+				discard(s.pinned)
+				s.pinned = nil
+			case status == 'T':
+				s.txSet(true, false, "")
+			case status == 'E':
+				s.txSet(true, true, "")
+			default:
+				s.txSet(false, false, "")
+			}
 		}
 		return err
 	}
 	begun := false
 	if !open {
 		if err := logged("BEGIN"); err != nil {
-			return broken(err)
+			return settle(err)
 		}
 		begun = true
-		s.txSet(true, false, "")
+		if join {
+			s.txSet(true, false, "")
+		}
 	}
 	undo := func(cause error) error {
 		if isBadConn(cause) {
-			return broken(cause)
+			return settle(cause)
 		}
 		var me *mysql.MySQLError
 		if errors.As(cause, &me) && me.Number == 1213 {
-			s.txSet(false, false, "deadlock — the server rolled the transaction back")
+			if join {
+				s.txSet(false, false, "deadlock — the server rolled the transaction back")
+			}
 			return cause
 		}
 		if begun {
 			logged("ROLLBACK")
-			s.txSet(false, false, "")
+			if join {
+				s.txSet(false, false, "")
+			}
 		} else {
 			logged("ROLLBACK TO SAVEPOINT omasql_edit")
 		}
-		return cause
+		return settle(cause)
 	}
 	if !begun {
 		if err := logged("SAVEPOINT omasql_edit"); err != nil {
-			return broken(err)
+			return settle(err)
 		}
 	}
+	// Cancel a statement stuck on a lock when ctx ends.
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			kill := fmt.Sprintf("KILL QUERY %d", id)
+			if s.isPG() {
+				kill = fmt.Sprintf("SELECT pg_cancel_backend(%d)", id)
+			}
+			kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.db.ExecContext(kctx, kill)
+			s.log.add(kill, 0, nil)
+		}
+	}()
 	affected := make([]int64, len(stmts))
 	for i, st := range stmts {
 		t0 := time.Now()
-		res, err := exec(st.SQL, st.Args...)
+		res, err := c.ExecContext(bg, st.SQL, st.Args...)
 		s.log.add(st.Display, time.Since(t0), err)
 		if err != nil {
+			if ctx.Err() != nil {
+				err = fmt.Errorf("timed out (waiting for a lock?): %w", err)
+			}
 			return undo(fmt.Errorf("%s: %w", strings.TrimSuffix(st.Display, ";"), err))
 		}
 		affected[i], _ = res.RowsAffected()
@@ -251,7 +299,13 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement) (err err
 			return undo(fmt.Errorf("no row matched %s — it was changed or deleted since it was loaded; nothing was saved", st.Where))
 		}
 	}
-	if !begun {
+	switch {
+	case !join:
+		if err := logged("COMMIT"); err != nil {
+			return settle(err)
+		}
+		return nil
+	case !begun:
 		if err := logged("RELEASE SAVEPOINT omasql_edit"); err != nil {
 			return undo(err)
 		}
@@ -259,5 +313,5 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement) (err err
 	for i, st := range stmts {
 		s.txRecord(st.Display, affected[i])
 	}
-	return nil
+	return settle(nil)
 }

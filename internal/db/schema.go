@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -109,6 +110,29 @@ func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, erro
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ResultColumns is Columns for a query result's table. On Postgres an
+// unqualified name the editor resolved could be a temporary table hiding
+// this one; that's checked on the editor's own connection.
+func (s *Session) ResultColumns(ctx context.Context, db, table string, qualified bool) ([]Column, error) {
+	if s.isPG() && !qualified {
+		c, _, release, err := s.conn(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		var temp bool
+		err = c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class
+			WHERE relnamespace = pg_my_temp_schema() AND relname = $1)`, table).Scan(&temp)
+		release(err)
+		if err != nil {
+			return nil, err
+		}
+		if temp {
+			return nil, fmt.Errorf("a temporary table %s hides %s.%s — qualify the name", table, db, table)
+		}
+	}
+	return s.Columns(ctx, db, table)
 }
 
 // SchemaColumns returns column names per table for a whole database, for
