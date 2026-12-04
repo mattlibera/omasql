@@ -346,3 +346,79 @@ func TestSQLiteResultSourceAndTemp(t *testing.T) {
 		t.Errorf("temp table not noticed: %v", err)
 	}
 }
+
+const fixtureSQLiteFK = `
+CREATE TABLE parent (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, note TEXT DEFAULT 'x');
+CREATE TABLE child (
+  id INTEGER PRIMARY KEY,
+  pid INTEGER REFERENCES parent ON DELETE CASCADE,
+  code TEXT,
+  FOREIGN KEY (code) REFERENCES parent(code)
+);
+CREATE INDEX child_pid ON child(pid);
+CREATE TRIGGER child_touch AFTER INSERT ON child BEGIN UPDATE parent SET note = note; SELECT 1; END;
+CREATE VIEW kids AS SELECT * FROM child;
+`
+
+func TestSQLiteStructure(t *testing.T) {
+	s := openSQLiteTest(t, sqliteFile(t, fixtureSQLiteFK), false)
+	ctx := context.Background()
+	st, err := s.Structure(ctx, "main", "child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cols []string
+	for _, c := range st.Columns {
+		cols = append(cols, c.Name+":"+c.Type+":"+c.Key)
+	}
+	if strings.Join(cols, ",") != "id:INTEGER:PRI,pid:INTEGER:MUL,code:TEXT:" {
+		t.Errorf("columns %v", cols)
+	}
+	var idx []string
+	for _, in := range st.Indexes {
+		idx = append(idx, in.Name+"("+strings.Join(in.Columns, ",")+")")
+	}
+	if strings.Join(idx, " ") != "PRIMARY(id) child_pid(pid)" {
+		t.Errorf("indexes %v", idx)
+	}
+	if len(st.ForeignKeys) != 2 {
+		t.Fatalf("fks %+v", st.ForeignKeys)
+	}
+	byCol := map[string]ForeignKey{}
+	for _, fk := range st.ForeignKeys {
+		byCol[fk.Columns[0]] = fk
+	}
+	if fk := byCol["pid"]; fk.RefTable != "parent" || strings.Join(fk.RefColumns, ",") != "id" || fk.OnDelete != "CASCADE" || fk.RefSchema != "main" {
+		t.Errorf("pid fk %+v", fk)
+	}
+	if fk := byCol["code"]; strings.Join(fk.RefColumns, ",") != "code" {
+		t.Errorf("code fk %+v", fk)
+	}
+	if len(st.Triggers) != 1 || st.Triggers[0].Name != "child_touch" || st.Triggers[0].Timing != "AFTER" || st.Triggers[0].Event != "INSERT" {
+		t.Errorf("triggers %+v", st.Triggers)
+	}
+	if !strings.HasPrefix(st.CreateSQL, "CREATE TABLE child") || st.IsView {
+		t.Errorf("create %q", st.CreateSQL)
+	}
+	p, err := s.Structure(ctx, "main", "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Columns[0].Extra != "autoincrement" || p.Columns[1].Key != "UNI" || p.Columns[2].Default == nil || *p.Columns[2].Default != "'x'" {
+		t.Errorf("parent columns %+v", p.Columns)
+	}
+	if v, err := s.Structure(ctx, "main", "kids"); err != nil || !v.IsView || !strings.HasPrefix(v.CreateSQL, "CREATE VIEW kids") {
+		t.Errorf("view %+v %v", v, err)
+	}
+	refs, err := s.ReferencedBy(ctx, "main", "parent")
+	if err != nil || len(refs) != 2 || refs[0].Table != "child" {
+		t.Fatalf("refs %+v %v", refs, err)
+	}
+	// The trigger body (with its own semicolons) was one statement.
+	if r, err := s.Run(ctx, "INSERT INTO parent (code) VALUES ('p')"); err != nil || r.Affected != 1 {
+		t.Errorf("insert %v %v", r, err)
+	}
+	if r, err := s.Run(ctx, "INSERT INTO child (pid, code) VALUES (1, 'p')"); err != nil || r.Affected != 1 {
+		t.Errorf("insert child: %+v %v", r, err)
+	}
+}

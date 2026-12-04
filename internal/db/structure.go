@@ -53,6 +53,9 @@ func (s *Session) Structure(ctx context.Context, db, table string) (*Structure, 
 	if s.isPG() {
 		return s.pgStructure(ctx, db, table)
 	}
+	if s.isSQLite() {
+		return s.sqliteStructure(ctx, db, table)
+	}
 	st := &Structure{}
 
 	rows, err := s.query(ctx, `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT

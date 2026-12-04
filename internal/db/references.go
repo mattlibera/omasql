@@ -22,6 +22,9 @@ func (s *Session) ReferencedBy(ctx context.Context, database, table string) ([]R
 	if s.isPG() {
 		return s.pgReferencedBy(ctx, database, table)
 	}
+	if s.isSQLite() {
+		return s.sqliteReferencedBy(ctx, database, table)
+	}
 	rows, err := s.query(ctx, `SELECT CONSTRAINT_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME
 		FROM information_schema.KEY_COLUMN_USAGE
 		WHERE REFERENCED_TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME = ?
