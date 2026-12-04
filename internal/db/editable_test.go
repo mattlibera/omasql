@@ -79,13 +79,13 @@ func TestSourceMap(t *testing.T) {
 		sql    string
 		result []string
 	}{
-		{"SELECT name FROM users", []string{"name"}},                             // no primary key
-		{"SELECT id AS x, name FROM users", []string{"x", "name"}},                // key only aliased
-		{"SELECT * FROM users", []string{"id", "name"}},                           // count mismatch
-		{"SELECT id, nope FROM users", []string{"id", "nope"}},                    // unknown column
-		{"SELECT * FROM users", []string{"id", "email", "name"}},                  // names don't line up
-		{"SELECT x.* FROM users u", []string{"id", "name", "email"}},              // other qualifier
-		{"SELECT id, other.name FROM users", []string{"id", "name"}},              // other qualifier
+		{"SELECT name FROM users", []string{"name"}},                 // no primary key
+		{"SELECT id AS x, name FROM users", []string{"x", "name"}},   // key only aliased
+		{"SELECT * FROM users", []string{"id", "name"}},              // count mismatch
+		{"SELECT id, nope FROM users", []string{"id", "nope"}},       // unknown column
+		{"SELECT * FROM users", []string{"id", "email", "name"}},     // names don't line up
+		{"SELECT x.* FROM users u", []string{"id", "name", "email"}}, // other qualifier
+		{"SELECT id, other.name FROM users", []string{"id", "name"}}, // other qualifier
 	}
 	for _, c := range fail {
 		s, why := ParseSource(MySQL, c.sql)
