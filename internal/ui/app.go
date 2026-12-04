@@ -104,6 +104,7 @@ type Model struct {
 
 	// foreign-key jumps (fkjump.go)
 	fks     map[string][]db.ForeignKey // per db\x00table, fetched on the first gd
+	refs    map[string][]db.Reference  // per db\x00table, fetched on the first gr
 	jumps   []jumpMark                 // ctrl+o stack
 	landing *jumpMark                  // jump target waiting for its schema's tables
 
@@ -579,6 +580,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case fkMsg:
 		return m.onFK(msg)
 
+	case refsMsg:
+		return m.onRefs(msg)
+
 	case editorDoneMsg:
 		if msg.err != nil {
 			return m.showError(msg.err), nil
@@ -718,7 +722,7 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	c := msg.p.conn
 	m.active, m.sess, m.connecting = &c, msg.sess, ""
 	m.roOverride = false
-	m.fks, m.jumps, m.landing = nil, nil, nil
+	m.fks, m.refs, m.jumps, m.landing = nil, nil, nil, nil
 	m.database, m.tables = "", nil
 	m.tableList.setItems(nil)
 	m.grid = grid{seq: m.grid.seq + 1}
@@ -947,6 +951,9 @@ func (m Model) act(a string) (tea.Model, tea.Cmd) {
 	}
 	if m.focus == panelMain && m.mainTab == mainData && a == "follow_fk" {
 		return m.followFK()
+	}
+	if m.focus == panelMain && m.mainTab == mainData && a == "follow_refs" {
+		return m.followRefs()
 	}
 	if m.focus == panelMain && m.mainTab == mainData && a == "jump_back" {
 		return m.jumpBack()

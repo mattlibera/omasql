@@ -88,7 +88,7 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `x` `T` / `B` / `R` | dump the table / the database (schema on Postgres) to a file, or restore a dump into it (runs `omasql dump`/`restore` in the terminal) |
 | `x` `I` | import a csv/tsv/jsonl file into the table (runs `omasql import` in the terminal) |
 | `f` / `s` | filter rows (`WHERE`, prefilled from the cell) / sort by column |
-| `gd` / `ctrl+o` | follow a foreign key to the row it references / jump back (across databases and schemas too) |
+| `gd` / `gr` / `ctrl+o` | follow a foreign key to the row it references / open the rows that reference this one / jump back (across databases and schemas too) |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
 

@@ -110,6 +110,7 @@ func Defaults() Keymap {
 			b("view_cell", "view cell (pager; JSON pretty-printed)", "K"),
 			b("filter_rows", "filter rows (WHERE)", "f"),
 			b("follow_fk", "follow the foreign key to the referenced row", "gd"),
+			b("follow_refs", "open the rows that reference this one", "gr"),
 			b("jump_back", "back to where the last gd started", "ctrl+o"),
 			b("sort", "sort by column (asc → desc → off)", "s"),
 			b("switch_pane", "results / editor", "tab"),

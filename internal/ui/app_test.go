@@ -36,6 +36,7 @@ type fakeSession struct {
 	used      string
 	streamed  []string
 	fks       map[string][]db.ForeignKey // per table; nil = the default fk_x
+	refs      map[string][]db.Reference  // per table
 	structs   int
 }
 
@@ -51,6 +52,11 @@ func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.
 		ForeignKeys: []db.ForeignKey{{Name: "fk_x", Columns: []string{"name"}, RefTable: "other", RefColumns: []string{"n"}, OnUpdate: "RESTRICT", OnDelete: "CASCADE"}},
 		CreateSQL:   "CREATE TABLE `" + table + "` (\n  `id` int NOT NULL\n)",
 	}, nil
+}
+
+func (f *fakeSession) ReferencedBy(_ context.Context, database, table string) ([]db.Reference, error) {
+	f.structs++
+	return f.refs[table], nil
 }
 
 func (f *fakeSession) Processes(context.Context) (db.Result, error) {

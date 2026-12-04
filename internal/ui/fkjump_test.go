@@ -140,3 +140,64 @@ func TestFKJumpLandingDroppedOnError(t *testing.T) {
 		t.Fatal("landing survived a failed table listing")
 	}
 }
+
+func usersWithRefs(t *testing.T, refs ...db.Reference) (*driver, *fakeBackend) {
+	t.Helper()
+	d, be := openUsersLocal(t)
+	be.sess.refs = map[string][]db.Reference{"users": refs}
+	return d, be
+}
+
+var refOrders = db.Reference{Name: "orders_user", Schema: "app", Table: "orders", Columns: []string{"user_id"}, RefColumns: []string{"id"}}
+var refOther = db.Reference{Name: "refs_user", Schema: "other", Table: "refs", Columns: []string{"user_id"}, RefColumns: []string{"id"}}
+
+func TestFKRefsSingleJumpsDirectly(t *testing.T) {
+	d, _ := usersWithRefs(t, refOrders)
+	d.keys("j", "j", "g", "r")
+	if g := d.m.grid; g.table != "orders" || g.where != "`user_id` = '3'" || d.m.modal != modalNone {
+		t.Fatalf("table=%q where=%q modal=%d flash=%q", g.table, g.where, d.m.modal, d.m.flash)
+	}
+	d.keys("ctrl+o")
+	if g := d.m.grid; g.table != "users" || g.cur != 2 {
+		t.Fatalf("back: %q cur=%d", g.table, g.cur)
+	}
+}
+
+func TestFKRefsMenu(t *testing.T) {
+	d, be := usersWithRefs(t, refOrders, refOther)
+	d.keys("g", "r")
+	if d.m.modal != modalMenu || len(d.m.menuItems) != 2 ||
+		d.m.menuItems[0].label != "orders.user_id" || d.m.menuItems[1].label != "other.refs.user_id" {
+		t.Fatalf("modal=%d items=%+v", d.m.modal, d.m.menuItems)
+	}
+	d.keys("2")
+	if d.m.database != "other" || be.sess.used != "other" || d.m.grid.table != "refs" || d.m.grid.where != "`user_id` = '1'" {
+		t.Fatalf("db=%q table=%q where=%q", d.m.database, d.m.grid.table, d.m.grid.where)
+	}
+}
+
+func TestFKRefsNone(t *testing.T) {
+	d, _ := usersWithRefs(t)
+	d.keys("g", "r")
+	if d.m.grid.table != "users" || !strings.Contains(d.m.flash, "nothing references users") {
+		t.Fatalf("flash %q", d.m.flash)
+	}
+}
+
+func TestFKRefsStaleMenuChoice(t *testing.T) {
+	d, _ := usersWithRefs(t, refOrders, refOther)
+	d.keys("g", "r")
+	d.m.grid.cur = 5 // the cursor moved (e.g. a reload) while the menu was open
+	d.keys("1")
+	if d.m.grid.table != "users" || !strings.Contains(d.m.flash, "the rows changed — press gr again") {
+		t.Fatalf("table=%q flash=%q", d.m.grid.table, d.m.flash)
+	}
+}
+
+func TestFKRefsComposite(t *testing.T) {
+	d, _ := usersWithRefs(t, db.Reference{Name: "c", Schema: "app", Table: "orders", Columns: []string{"uid", "uname"}, RefColumns: []string{"id", "name"}})
+	d.keys("g", "r")
+	if w := d.m.grid.where; w != "`uid` = '1' AND `uname` = 'user 1'" {
+		t.Fatalf("where %q", w)
+	}
+}
