@@ -111,3 +111,42 @@ func TestManualCommitPGFailed(t *testing.T) {
 		t.Errorf("commit of a failed transaction: rolledBack %v, err %v, open %v", rolledBack, err, sess.Tx().Open)
 	}
 }
+
+// A DDL statement that fails at execution has still committed the open
+// transaction on MySQL/MariaDB.
+func TestManualCommitImplicitCommitFails(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		sess.SetManualCommit(true)
+		if _, err := sess.Run(ctx, "UPDATE users SET name = name WHERE id = 5"); err != nil || !sess.Tx().Open {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if _, err := sess.Run(ctx, "DROP TABLE no_such_table_tx"); err == nil {
+			t.Fatalf("%s: DROP of a missing table succeeded", s.name)
+		}
+		if sess.Tx().Open {
+			t.Errorf("%s: badge still open after an implicit commit that failed", s.name)
+		}
+	}
+}
+
+// Behind a proxy the pooled check may land on another server: that's
+// unknown, not lost.
+func TestTxAliveOtherServer(t *testing.T) {
+	ctx := context.Background()
+	for name, sess := range map[string]*Session{"mysql": open(t, servers[0], "local"), "postgres": openPGTest(t, "local")} {
+		sess.SetManualCommit(true)
+		if _, err := sess.Run(ctx, "UPDATE users SET name = name WHERE id = 5"); err != nil {
+			t.Fatal(err)
+		}
+		sess.pinnedID = 1 << 30 // no such connection here…
+		sess.pinnedServer = "elsewhere:1"
+		if err := sess.TxAlive(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !sess.Tx().Open {
+			t.Errorf("%s: transaction dropped after checking another server", name)
+		}
+	}
+}

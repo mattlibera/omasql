@@ -158,6 +158,9 @@ type Session struct {
 	pinMu    sync.Mutex
 	pinned   *sql.Conn
 	pinnedID int64
+	// pinnedServer identifies the server the editor's connection is on, so
+	// the liveness check can tell when a proxy sent it somewhere else.
+	pinnedServer string
 
 	// The editor connection's transaction (tx.go).
 	manual        atomic.Bool

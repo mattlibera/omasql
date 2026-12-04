@@ -84,6 +84,11 @@ func (s *Session) conn(ctx context.Context, pin bool) (c *sql.Conn, id int64, re
 			s.pinMu.Unlock()
 			return nil, 0, nil, err
 		}
+		if err := pc.QueryRowContext(ctx, "SELECT "+s.serverIdent()).Scan(&s.pinnedServer); err != nil {
+			pc.Close()
+			s.pinMu.Unlock()
+			return nil, 0, nil, err
+		}
 		if err := pc.QueryRowContext(ctx, idSQL).Scan(&s.pinnedID); err != nil {
 			pc.Close()
 			s.pinMu.Unlock()

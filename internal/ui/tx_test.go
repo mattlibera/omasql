@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -244,5 +245,77 @@ func TestTxDataCommitWarns(t *testing.T) {
 	d.keys("enter", "c")
 	if d.m.modal != modalCommit || !strings.Contains(d.view(), "may wait on its locks") {
 		t.Errorf("no lock warning: modal %d\n%s", d.m.modal, d.view())
+	}
+}
+
+func TestTxFailedCommitDoesNotQuit(t *testing.T) {
+	d, be := openTx(t)
+	sess := be.sess
+	sess.commitErr = errors.New("ERROR: could not serialize access (SQLSTATE 40001)")
+	d.keys("q", "c")
+	d.typeText("app")
+	d.keys("enter")
+	if sess.closed || d.m.txAfter != nil || d.m.modal != modalError {
+		t.Errorf("failed commit: closed %v after %v modal %d", sess.closed, d.m.txAfter != nil, d.m.modal)
+	}
+}
+
+func TestTxRolledBackCommitDoesNotQuit(t *testing.T) {
+	d, be := openTx(t)
+	sess := be.sess
+	sess.tx.Failed = true // Postgres: COMMIT will roll back
+	d.m.tx.Failed = true
+	d.keys("q", "c")
+	d.typeText("app")
+	d.keys("enter")
+	if sess.closed || !strings.Contains(d.m.flash, "COMMIT rolled it back") {
+		t.Errorf("rolled-back commit: closed %v flash %q", sess.closed, d.m.flash)
+	}
+}
+
+func TestTxGuardRefusedWhileRunning(t *testing.T) {
+	d, _ := openTx(t)
+	d.m.q.running = true
+	d.keys("q")
+	if d.m.modal == modalTxGuard || d.m.txAfter != nil || !strings.Contains(d.m.flash, "a query is running") {
+		t.Errorf("guard while running: modal %d after %v flash %q", d.m.modal, d.m.txAfter != nil, d.m.flash)
+	}
+}
+
+func TestTxGuardClosedMeanwhile(t *testing.T) {
+	d, be := openTx(t)
+	sess := be.sess
+	d.keys("q")
+	d.m.tx = db.TxState{} // the liveness check closed it while the guard showed
+	d.keys("c")
+	if !sess.closed {
+		t.Errorf("guard with the transaction gone should carry on quitting")
+	}
+}
+
+func TestTxSwitchRefusedIfOpenedMeanwhile(t *testing.T) {
+	d, be := openTx(t)
+	old := be.sess
+	d.send(connectedMsg{p: pendingConnect{conn: conns()[0]}, sess: &fakeSession{rows: 1}})
+	if d.m.sess != old || old.closed || !strings.Contains(d.m.flash, "transaction") {
+		t.Errorf("switched under an open transaction: flash %q", d.m.flash)
+	}
+}
+
+func TestTxNoRunWhileSwitching(t *testing.T) {
+	d, be := connectStaging(t)
+	d.m.connecting = "local"
+	d.runSQL("UPDATE users SET name = 'x' WHERE id = 1")
+	if len(be.sess.ran) != 0 {
+		t.Errorf("ran %q while switching connection", be.sess.ran)
+	}
+}
+
+func TestTxStaleSnapshotIgnored(t *testing.T) {
+	d, be := connectStaging(t)
+	d.m.tx = db.TxState{Seq: 5}
+	d.send(txAliveMsg{sess: be.sess, tx: db.TxState{Open: true, Seq: 3}})
+	if d.m.tx.Open {
+		t.Errorf("an older snapshot reopened the badge")
 	}
 }

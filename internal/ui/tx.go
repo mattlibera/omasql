@@ -39,6 +39,9 @@ var txTick = func() tea.Cmd {
 
 // applyTx takes a fresh transaction state from the session.
 func (m Model) applyTx(st db.TxState) (Model, tea.Cmd) {
+	if st.Seq < m.tx.Seq {
+		return m, nil // taken before a change already shown (e.g. a liveness check racing a commit)
+	}
 	m.tx = st
 	if st.Lost != "" {
 		m = m.flashErr(st.Lost)
@@ -242,7 +245,9 @@ func (m Model) onTxDone(msg txDoneMsg) (tea.Model, tea.Cmd) {
 	default:
 		m.flash = m.st.Muted.Render(fmt.Sprintf("rolled back %d writes", msg.n))
 	}
-	if after != nil && !m.tx.Open {
+	// Carry on (quit, switch connection, W) only after a commit or rollback
+	// that worked: after an error the user must see what happened first.
+	if after != nil && !m.tx.Open && msg.err == nil && !msg.rolledBack {
 		mm, cmd2 := after(m)
 		return mm, tea.Batch(cmd, cmd2)
 	}
@@ -252,6 +257,13 @@ func (m Model) onTxDone(msg txDoneMsg) (tea.Model, tea.Cmd) {
 // txGuard asks what to do with the open transaction before after runs
 // (quit, switching connection, W): commit, roll back or cancel.
 func (m Model) txGuard(after func(Model) (tea.Model, tea.Cmd)) (Model, tea.Cmd) {
+	if m.q.running {
+		// A rollback could land between the statements of a running batch.
+		return m.flashErr("a query is running in the open transaction — wait for it or cancel it (ctrl+c) first"), nil
+	}
+	if why := m.busy(); why != "" {
+		return m.flashErr(why), nil
+	}
 	m.txAfter = after
 	m.modal = modalTxGuard
 	return m, nil
@@ -267,9 +279,20 @@ func (m Model) txGuardLines() []string {
 
 func (m Model) txGuardKey(key string) (Model, tea.Cmd) {
 	m.modal = modalNone
+	after := m.txAfter
+	if (key == "c" || key == "r") && !m.tx.Open && after != nil {
+		// Closed meanwhile (the liveness check): nothing left to decide.
+		m.txAfter = nil
+		mm, cmd := after(m)
+		return mm.(Model), cmd
+	}
 	switch key {
 	case "c":
-		return m.txAction("commit")
+		mm, cmd := m.txAction("commit")
+		if mm.modal != modalTxCommit {
+			mm.txAfter = nil // refused: don't let it fire on a later commit
+		}
+		return mm, cmd
 	case "r":
 		return m.txFinish(false)
 	}

@@ -175,6 +175,11 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 	if m.q.running {
 		return m, nil
 	}
+	if m.connecting != "" || m.switchingRO {
+		// The session is about to be replaced, which would roll back
+		// whatever this opens.
+		return m.flashErr("switching connection — wait for it before running"), nil
+	}
 	var stmts []string
 	for _, s := range db.Split(m.dialect(), sql) {
 		stmts = append(stmts, s.Text)

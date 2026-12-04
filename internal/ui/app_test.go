@@ -43,6 +43,7 @@ type fakeSession struct {
 	manualSet []bool
 	tx        db.TxState
 	commits   int
+	commitErr error
 	rollbacks int
 	alive     int
 	dropTx    bool // the next TxAlive finds the connection gone
@@ -60,7 +61,7 @@ func (f *fakeSession) Commit(context.Context) (bool, error) {
 	f.commits++
 	rb := f.tx.Failed
 	f.tx = db.TxState{}
-	return rb, nil
+	return rb, f.commitErr
 }
 func (f *fakeSession) Rollback(context.Context) error {
 	f.rollbacks++

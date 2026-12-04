@@ -43,6 +43,7 @@ func TestEffect(t *testing.T) {
 		{Postgres, "ALTER SYSTEM SET a = 1", EffNoTx},
 		{Postgres, "REINDEX TABLE CONCURRENTLY t", EffNoTx},
 		{Postgres, "SET search_path TO a", EffSession},
+		{Postgres, "REINDEX SCHEMA public", EffNoTx},
 	} {
 		if got := Effect(tc.d, tc.stmt); got != tc.want {
 			t.Errorf("Effect(%v, %q) = %v, want %v", tc.d, tc.stmt, got, tc.want)
@@ -64,6 +65,10 @@ func TestTxPlan(t *testing.T) {
 		{MySQL, []string{"COMMIT", "TRUNCATE t"}, true, false, -1, -1},
 		{Postgres, []string{"VACUUM"}, true, false, -1, 0},
 		{Postgres, []string{upd, "VACUUM"}, false, true, -1, 1},
+		{MySQL, []string{"BEGIN"}, true, false, 0, -1},
+		{MySQL, []string{"START TRANSACTION"}, true, false, 0, -1},
+		{MySQL, []string{"SET autocommit = 0"}, true, false, -1, -1},
+		{Postgres, []string{"BEGIN"}, true, false, -1, -1},
 	} {
 		c, n := TxPlan(tc.d, tc.stmts, tc.open, tc.manual)
 		if c != tc.commits || n != tc.noTx {

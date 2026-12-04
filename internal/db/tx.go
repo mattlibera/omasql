@@ -94,7 +94,7 @@ func Effect(d Dialect, stmt string) TxEffect {
 		case w[0] == "VACUUM",
 			(w[0] == "CREATE" || w[0] == "DROP") && (at(1, "DATABASE") || at(1, "TABLESPACE")),
 			(w[0] == "CREATE" || w[0] == "DROP") && has("INDEX") && has("CONCURRENTLY"),
-			w[0] == "REINDEX" && (has("CONCURRENTLY") || at(1, "DATABASE") || at(1, "SYSTEM")),
+			w[0] == "REINDEX" && (has("CONCURRENTLY") || at(1, "DATABASE") || at(1, "SYSTEM") || at(1, "SCHEMA")),
 			w[0] == "ALTER" && at(1, "SYSTEM"),
 			w[0] == "DISCARD" && at(1, "ALL"):
 			return EffNoTx
@@ -120,6 +120,11 @@ func TxPlan(d Dialect, stmts []string, open, manual bool) (commitsAt, noTxAt int
 	for i, s := range stmts {
 		switch Effect(d, s) {
 		case EffBegin:
+			// MySQL's BEGIN commits an open transaction; SET autocommit = 0
+			// and Postgres's BEGIN (a warning) don't.
+			if open && d != Postgres && words(s)[0] != "SET" && commitsAt < 0 {
+				commitsAt = i
+			}
 			open = true
 		case EffEnd:
 			open = false
@@ -147,7 +152,8 @@ type TxWrite struct {
 
 // TxState is the editor connection's transaction, as last seen.
 type TxState struct {
-	Open, Failed bool // Failed: Postgres refuses everything until ROLLBACK
+	Open, Failed bool   // Failed: Postgres refuses everything until ROLLBACK
+	Seq          uint64 // grows with every change, so older snapshots can be told apart
 	Since        time.Time
 	Writes       []TxWrite
 	// Lost says why an open transaction ended without omasql committing or
@@ -181,6 +187,8 @@ func (s *Session) txPeek() (open, failed bool) {
 func (s *Session) txSet(open, failed bool, lost string) {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
+	seq := s.tx.Seq + 1
+	defer func() { s.tx.Seq = seq }()
 	if open && !s.tx.Open {
 		s.tx = TxState{Open: true, Since: time.Now()}
 	}
@@ -199,6 +207,7 @@ func (s *Session) txRecord(stmt string, affected int64) {
 	defer s.txMu.Unlock()
 	if s.tx.Open {
 		s.tx.Writes = append(s.tx.Writes, TxWrite{SQL: strings.TrimSpace(stmt), Affected: affected})
+		s.tx.Seq++
 	}
 }
 
@@ -233,13 +242,17 @@ func (s *Session) TxAlive(ctx context.Context) error {
 		s.txSet(false, false, lostClosed)
 		return nil
 	}
-	q := "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ? AND COMMAND <> 'Killed'"
+	q := "SELECT " + s.serverIdent() + ", (SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ? AND COMMAND <> 'Killed')"
 	if s.isPG() {
-		q = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1"
+		q = "SELECT " + s.serverIdent() + ", (SELECT count(*) FROM pg_stat_activity WHERE pid = $1)"
 	}
+	var server string
 	var n int
-	if err := s.db.QueryRowContext(ctx, q, s.pinnedID).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, q, s.pinnedID).Scan(&server, &n); err != nil {
 		return err
+	}
+	if server != s.pinnedServer {
+		return nil // another server behind a proxy: can't tell
 	}
 	if n == 0 {
 		discard(s.pinned)
@@ -255,6 +268,14 @@ func (s *Session) TxAlive(ctx context.Context) error {
 func discard(c *sql.Conn) {
 	c.Raw(func(any) error { return driver.ErrBadConn })
 	c.Close()
+}
+
+// serverIdent is an SQL expression naming the server a connection is on.
+func (s *Session) serverIdent() string {
+	if s.isPG() {
+		return "coalesce(inet_server_addr()::text, '') || ':' || coalesce(inet_server_port()::text, '') || ':' || pg_postmaster_start_time()::text"
+	}
+	return "CONCAT(@@hostname, ':', @@port)"
 }
 
 func isBadConn(err error) bool {
@@ -305,6 +326,15 @@ func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int
 		return false
 	}
 	if err != nil {
+		// DDL and the like commit before they execute, so one that fails
+		// (a missing table, a duplicate key) has still committed; a parse
+		// error (1064) never got that far.
+		if eff == EffImplicitCommit && !(errors.As(err, &me) && me.Number == 1064) {
+			s.txSet(false, false, "")
+			if s.autocommitOff {
+				s.txSet(true, false, "")
+			}
+		}
 		return false
 	}
 	switch eff {

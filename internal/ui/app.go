@@ -736,6 +736,13 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 		}
 		return m.flashErr("not switching connection: " + why), nil
 	}
+	if m.sess != nil && (m.tx.Open || m.sess.Tx().Open) {
+		// A transaction was opened while connecting: closing the old
+		// session would roll it back unasked.
+		msg.sess.Close()
+		m.connecting = ""
+		return m.flashErr("not switching connection: a transaction was opened meanwhile — commit or roll it back first"), nil
+	}
 	if m.sess != nil {
 		m.sess.Close()
 	}

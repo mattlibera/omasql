@@ -147,6 +147,10 @@ func (m Model) onReadOnly(msg readOnlyMsg) (Model, tea.Cmd) {
 		msg.sess.Close()
 		return m, nil
 	}
+	if m.tx.Open || m.sess.Tx().Open {
+		msg.sess.Release()
+		return m.flashErr("read-only not switched: a transaction was opened meanwhile — commit or roll it back first"), nil
+	}
 	old := m.sess
 	m.sess = msg.sess
 	old.Release()
