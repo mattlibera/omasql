@@ -117,3 +117,132 @@ func TestTxFailedBadge(t *testing.T) {
 		t.Errorf("no failed badge:\n%s", d.view())
 	}
 }
+
+// openTx connects to staging and runs one write in manual mode.
+func openTx(t *testing.T) (*driver, *fakeBackend) {
+	t.Helper()
+	d, be := connectStaging(t)
+	d.runSQL("UPDATE users SET name = 'x' WHERE id = 1")
+	if !d.m.tx.Open {
+		t.Fatal("no transaction")
+	}
+	return d, be
+}
+
+func TestTxGuardQuit(t *testing.T) {
+	d, be := openTx(t)
+	sess := be.sess
+	d.keys("q")
+	if d.m.modal != modalTxGuard || !strings.Contains(d.view(), "c review & commit · r roll back · esc cancel") || sess.closed {
+		t.Fatalf("quit with an open transaction: modal %d closed %v\n%s", d.m.modal, sess.closed, d.view())
+	}
+	d.keys("esc")
+	if d.m.modal != modalNone || sess.closed || sess.rollbacks != 0 {
+		t.Fatalf("esc should cancel")
+	}
+	d.keys("q", "r")
+	if sess.rollbacks != 1 || !sess.closed {
+		t.Errorf("r: rollbacks %d closed %v", sess.rollbacks, sess.closed)
+	}
+}
+
+func TestTxGuardCommitThenQuit(t *testing.T) {
+	d, be := openTx(t)
+	sess := be.sess
+	d.keys("q", "c")
+	if d.m.modal != modalTxCommit {
+		t.Fatalf("c in the guard should open the review, modal %d", d.m.modal)
+	}
+	d.typeText("app")
+	d.keys("enter")
+	if sess.commits != 1 || !sess.closed {
+		t.Errorf("commit then quit: commits %d closed %v", sess.commits, sess.closed)
+	}
+}
+
+func TestTxGuardConnect(t *testing.T) {
+	d, be := openTx(t)
+	n := len(be.connects)
+	d.keys("1", "j", "space")
+	if d.m.modal != modalTxGuard || len(be.connects) != n {
+		t.Fatalf("connect with an open transaction: modal %d connects %d", d.m.modal, len(be.connects))
+	}
+	old := be.sess
+	d.keys("r")
+	if old.rollbacks != 1 || len(be.connects) != n+1 || d.m.active.ID != "local" {
+		t.Errorf("after r: rollbacks %d connects %d active %s", old.rollbacks, len(be.connects), d.m.active.ID)
+	}
+}
+
+func TestTxGuardReadOnly(t *testing.T) {
+	d, be := openTx(t)
+	old := be.sess
+	d.keys("W")
+	if d.m.modal != modalTxGuard {
+		t.Fatalf("W with an open transaction: modal %d", d.m.modal)
+	}
+	d.keys("r")
+	if old.rollbacks != 1 || be.sess == old || len(be.sess.manualSet) != 1 || !be.sess.manual {
+		t.Errorf("after r: rollbacks %d new session %v manual %v", old.rollbacks, be.sess != old, be.sess.manualSet)
+	}
+}
+
+func TestTxConfirmations(t *testing.T) {
+	d, be := connectStaging(t)
+	d.runSQL("DELETE FROM t")
+	if d.m.modal != modalConfirmSQL || d.m.confirm.target != "" {
+		t.Fatalf("DELETE in manual mode should ask y/n: modal %d", d.m.modal)
+	}
+	d.keys("n")
+	d.runSQL("DROP TABLE t")
+	if d.m.modal != modalConfirmSQL || d.m.confirm.target != "app" {
+		t.Fatalf("MySQL DROP can't roll back: should need the typed name")
+	}
+	d.keys("esc")
+	d.keys("ctrl+t") // manual off
+	d.runSQL("DELETE FROM t")
+	if d.m.modal != modalConfirmSQL || d.m.confirm.target != "app" {
+		t.Fatalf("DELETE outside a transaction should need the typed name")
+	}
+	d.keys("esc")
+	if len(be.sess.ran) != 0 {
+		t.Errorf("ran %q", be.sess.ran)
+	}
+}
+
+func TestTxImplicitCommitPrompt(t *testing.T) {
+	d, be := openTx(t)
+	d.runSQL("TRUNCATE t")
+	if d.m.modal != modalConfirmSQL || !strings.Contains(d.view(), "this commits your open transaction (1 writes) first") {
+		t.Fatalf("no implicit-commit warning: modal %d\n%s", d.m.modal, d.view())
+	}
+	if n := len(be.sess.ran); n != 1 {
+		t.Errorf("ran %q before confirming", be.sess.ran)
+	}
+}
+
+func TestTxNoTxRefused(t *testing.T) {
+	be := &fakeBackend{conns: stagingConns()}
+	d := newDriver(t, be)
+	d.keys("space")
+	be.sess.pg = true
+	d.runSQL("UPDATE users SET name = 'x' WHERE id = 1")
+	d.runSQL("VACUUM")
+	if !strings.Contains(d.m.flash, "can't run inside a transaction") || len(be.sess.ran) != 1 {
+		t.Errorf("VACUUM in a transaction: flash %q ran %q", d.m.flash, be.sess.ran)
+	}
+}
+
+func TestTxDataCommitWarns(t *testing.T) {
+	d, _ := connectStaging(t)
+	d.keys("space") // open users
+	d.runSQL("UPDATE users SET name = 'x' WHERE id = 1")
+	d.keys("esc", "2", "space") // back to the Data tab on users
+	d.keys("l", "i")
+	d.clearInput()
+	d.typeText("Ada")
+	d.keys("enter", "c")
+	if d.m.modal != modalCommit || !strings.Contains(d.view(), "may wait on its locks") {
+		t.Errorf("no lock warning: modal %d\n%s", d.m.modal, d.view())
+	}
+}

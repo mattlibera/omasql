@@ -190,14 +190,16 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 	if len(stmts) == 0 || strings.TrimSpace(stmts[0]) == "" {
 		return m, nil
 	}
-	var reasons []string
-	for _, s := range stmts {
-		if k, why := db.Classify(s); k == db.KindDestructive {
-			reasons = append(reasons, why)
-		}
+	refuse, reasons, typed := m.runGuard(stmts)
+	if refuse != "" {
+		return m.flashErr(refuse), nil
 	}
 	if len(reasons) > 0 {
-		m.confirm = &pendingRun{sql: sql, all: all, reasons: reasons, target: m.confirmTarget()}
+		target := ""
+		if typed {
+			target = m.confirmTarget()
+		}
+		m.confirm = &pendingRun{sql: sql, all: all, reasons: reasons, target: target}
 		m.modal = modalConfirmSQL
 		m.input.SetValue("")
 		m.input.Prompt = "> "

@@ -61,6 +61,7 @@ const (
 	modalMenu
 	modalTxCommit
 	modalTxRollback
+	modalTxGuard
 )
 
 const previewDelay = 120 * time.Millisecond
@@ -1054,6 +1055,9 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 		return m.flashErr(fmt.Sprintf("%d staged changes on %s — commit (%s) or discard (%s) first",
 			m.grid.pending(), m.grid.table, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
 	}
+	if a == "quit" && m.tx.Open {
+		return m.txGuard(func(m Model) (tea.Model, tea.Cmd) { return m.universalAction("quit") })
+	}
 	switch a {
 	case "quit":
 		if m.grid.pending() > 0 {
@@ -1148,6 +1152,12 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			c := m.allConns()[i]
+			if m.tx.Open {
+				return m.txGuard(func(m Model) (tea.Model, tea.Cmd) {
+					m.connecting = c.ID
+					return m, m.resolvePassword(c)
+				})
+			}
 			m.connecting = c.ID
 			return m, m.resolvePassword(c)
 		case panelTables:
@@ -1486,6 +1496,8 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.txCommitKey(k)
 	case modalTxRollback:
 		return m.txRollbackKey(key)
+	case modalTxGuard:
+		return m.txGuardKey(key)
 	case modalExportPath:
 		return m.exportPathKey(k)
 	case modalRecord:
@@ -1974,6 +1986,9 @@ func (m Model) overlay(screen string) string {
 			lines = append(lines, st.Display)
 		}
 		lines = append(lines, "")
+		if m.tx.Open {
+			lines = append(lines, m.st.Error.Render("⚠ the editor has an open transaction — this commit may wait on its locks"), "")
+		}
 		if t := m.confirmTarget(); t != "" {
 			lines = append(lines, "Runs in one transaction. Type "+m.st.FooterKey.Render(t)+" to commit on "+m.active.DisplayName()+":", m.input.View())
 		} else {
@@ -1982,6 +1997,9 @@ func (m Model) overlay(screen string) string {
 	case modalTxCommit:
 		title = fmt.Sprintf("Commit transaction (%d writes)", len(m.tx.Writes))
 		lines = m.txCommitLines()
+	case modalTxGuard:
+		title = "Open transaction"
+		lines = m.txGuardLines()
 	case modalTxRollback:
 		title = "Roll back"
 		lines = []string{fmt.Sprintf("roll back %d writes? (y/n)", len(m.tx.Writes))}

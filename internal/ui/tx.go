@@ -248,3 +248,71 @@ func (m Model) onTxDone(msg txDoneMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, cmd
 }
+
+// txGuard asks what to do with the open transaction before after runs
+// (quit, switching connection, W): commit, roll back or cancel.
+func (m Model) txGuard(after func(Model) (tea.Model, tea.Cmd)) (Model, tea.Cmd) {
+	m.txAfter = after
+	m.modal = modalTxGuard
+	return m, nil
+}
+
+func (m Model) txGuardLines() []string {
+	return []string{
+		fmt.Sprintf("The editor has an open transaction (%d writes).", len(m.tx.Writes)),
+		"",
+		m.st.FooterKey.Render("c") + " review & commit · " + m.st.FooterKey.Render("r") + " roll back · " + m.st.FooterKey.Render("esc") + " cancel",
+	}
+}
+
+func (m Model) txGuardKey(key string) (Model, tea.Cmd) {
+	m.modal = modalNone
+	switch key {
+	case "c":
+		return m.txAction("commit")
+	case "r":
+		return m.txFinish(false)
+	}
+	m.txAfter = nil
+	return m, nil
+}
+
+// runGuard checks statements about to run in the editor against the
+// transaction: refuse is set for a Postgres statement that can't run inside
+// one; reasons and typed are the confirmation needed. Inside a transaction
+// a destructive statement can still be rolled back, so y/n is enough; the
+// typed name is for what can't be undone.
+func (m Model) runGuard(stmts []string) (refuse string, reasons []string, typed bool) {
+	d := m.dialect()
+	commitsAt, noTxAt := db.TxPlan(d, stmts, m.tx.Open, m.manual)
+	if noTxAt >= 0 {
+		return fmt.Sprintf("can't run inside a transaction — commit (%s) or roll back (%s) first",
+			m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard")), nil, false
+	}
+	open := m.tx.Open
+	for i, s := range stmts {
+		eff := db.Effect(d, s)
+		if k, why := db.Classify(s); k == db.KindDestructive {
+			reasons = append(reasons, why)
+			if !((open || m.manual) && eff == db.EffWrite) {
+				typed = true
+			}
+		}
+		if i == commitsAt {
+			if i == 0 && m.tx.Open {
+				reasons = append(reasons, fmt.Sprintf("this commits your open transaction (%d writes) first", len(m.tx.Writes)))
+			} else {
+				reasons = append(reasons, "this commits the transaction opened earlier in this run")
+			}
+		}
+		switch eff {
+		case db.EffBegin:
+			open = true
+		case db.EffEnd, db.EffImplicitCommit:
+			open = false
+		case db.EffWrite:
+			open = open || m.manual
+		}
+	}
+	return "", reasons, typed
+}

@@ -46,6 +46,8 @@ type fakeSession struct {
 	rollbacks int
 	alive     int
 	dropTx    bool // the next TxAlive finds the connection gone
+	pg        bool
+	closed    bool
 }
 
 func (f *fakeSession) SetManualCommit(on bool) { f.manual = on; f.manualSet = append(f.manualSet, on) }
@@ -170,7 +172,13 @@ func (f *fakeSession) Log() []db.LogEntry {
 	return out
 }
 
-func (f *fakeSession) Info() db.Info { return db.Info{ServerVersion: "8.4.0", Target: "tcp fake"} }
+func (f *fakeSession) Info() db.Info {
+	i := db.Info{ServerVersion: "8.4.0", Target: "tcp fake"}
+	if f.pg {
+		i.Dialect = db.Postgres
+	}
+	return i
+}
 func (f *fakeSession) Databases(context.Context) ([]string, error) {
 	return []string{"app", "other"}, nil
 }
@@ -224,7 +232,7 @@ func (f *fakeSession) FetchPage(_ context.Context, r db.PageRequest) (db.Page, e
 	}
 	return p, nil
 }
-func (f *fakeSession) Close() error   { return nil }
+func (f *fakeSession) Close() error   { f.closed = true; return nil }
 func (f *fakeSession) Release() error { f.released = true; return nil }
 func (f *fakeSession) Use(db string)  { f.used = db }
 func (f *fakeSession) Stream(ctx context.Context, stmt string, sink db.RowSink) (db.Result, error) {

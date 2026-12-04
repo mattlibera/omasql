@@ -48,6 +48,9 @@ func (m Model) toggleReadOnly() (Model, tea.Cmd) {
 		return m.flashErr(fmt.Sprintf("%d staged changes — commit (%s) or discard (%s) first",
 			n, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
 	}
+	if m.tx.Open {
+		return m.txGuard(func(m Model) (tea.Model, tea.Cmd) { return m.toggleReadOnly() })
+	}
 	if !m.active.IsReadOnly() {
 		cmd := m.setReadOnly(true)
 		return m, cmd
