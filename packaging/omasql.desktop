@@ -2,7 +2,7 @@
 Type=Application
 Name=omasql
 GenericName=Database Client
-Comment=lazygit-style MySQL, MariaDB and PostgreSQL client
+Comment=lazygit-style MySQL, MariaDB, PostgreSQL and SQLite client
 Exec=omarchy-launch-or-focus-tui omasql
 Icon=utilities-terminal
 Terminal=false

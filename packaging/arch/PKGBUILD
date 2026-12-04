@@ -2,7 +2,7 @@
 pkgname=omasql
 pkgver=0.r6.1fde08a
 pkgrel=1
-pkgdesc="lazygit-style MySQL/MariaDB/PostgreSQL TUI client for Omarchy"
+pkgdesc="lazygit-style MySQL/MariaDB/PostgreSQL/SQLite TUI client for Omarchy"
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('glibc')
@@ -11,6 +11,7 @@ optdepends=(
   'wl-clipboard: copy to the Wayland clipboard'
   'mariadb-clients: omasql shell/dump/restore for MySQL and MariaDB'
   'postgresql-libs: omasql shell/dump/restore for PostgreSQL'
+  'sqlite: omasql shell/dump/restore for SQLite'
   'docker: connect to databases in containers'
   'gnome-keyring: store passwords in the keyring'
 )
