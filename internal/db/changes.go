@@ -3,9 +3,12 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type ChangeKind int
@@ -171,5 +174,90 @@ func (s *Session) ApplyChanges(ctx context.Context, stmts []Statement) error {
 		return err
 	}
 	s.log.add("COMMIT", time.Since(start), nil)
+	return nil
+}
+
+// ErrTxFailed: the editor's transaction has failed (Postgres) and accepts
+// nothing until it is rolled back.
+var ErrTxFailed = errors.New("the transaction has failed — roll it back first")
+
+// ApplyInEditor runs result edits inside the editor's transaction (BEGIN
+// first when none is open), within a savepoint: when any UPDATE/DELETE
+// doesn't match exactly one row, the batch is undone and whatever the
+// transaction did before stays. The statements count as its writes.
+func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement) (err error) {
+	c, _, release, err := s.conn(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer func() { release(err) }()
+	open, failed := s.txPeek()
+	if failed {
+		return ErrTxFailed
+	}
+	exec := func(q string, args ...any) (sql.Result, error) { return c.ExecContext(ctx, q, args...) }
+	logged := func(q string, args ...any) error {
+		t0 := time.Now()
+		_, err := c.ExecContext(ctx, q, args...)
+		s.log.add(q, time.Since(t0), err)
+		return err
+	}
+	broken := func(err error) error {
+		if isBadConn(err) {
+			s.txSet(false, false, lostClosed)
+		}
+		return err
+	}
+	begun := false
+	if !open {
+		if err := logged("BEGIN"); err != nil {
+			return broken(err)
+		}
+		begun = true
+		s.txSet(true, false, "")
+	}
+	undo := func(cause error) error {
+		if isBadConn(cause) {
+			return broken(cause)
+		}
+		var me *mysql.MySQLError
+		if errors.As(cause, &me) && me.Number == 1213 {
+			s.txSet(false, false, "deadlock — the server rolled the transaction back")
+			return cause
+		}
+		if begun {
+			logged("ROLLBACK")
+			s.txSet(false, false, "")
+		} else {
+			logged("ROLLBACK TO SAVEPOINT omasql_edit")
+		}
+		return cause
+	}
+	if !begun {
+		if err := logged("SAVEPOINT omasql_edit"); err != nil {
+			return broken(err)
+		}
+	}
+	affected := make([]int64, len(stmts))
+	for i, st := range stmts {
+		t0 := time.Now()
+		res, err := exec(st.SQL, st.Args...)
+		s.log.add(st.Display, time.Since(t0), err)
+		if err != nil {
+			return undo(fmt.Errorf("%s: %w", strings.TrimSuffix(st.Display, ";"), err))
+		}
+		affected[i], _ = res.RowsAffected()
+		if st.Kind != ChangeInsert && affected[i] != 1 {
+			return undo(fmt.Errorf("no row matched %s — it was changed or deleted since it was loaded; nothing was saved", st.Where))
+		}
+	}
+	if !begun {
+		if err := logged("RELEASE SAVEPOINT omasql_edit"); err != nil {
+			return undo(err)
+		}
+	}
+	for i, st := range stmts {
+		s.txRecord(st.Display, affected[i])
+	}
 	return nil
 }
