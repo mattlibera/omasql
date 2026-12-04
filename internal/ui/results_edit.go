@@ -189,17 +189,24 @@ func (m Model) resultChanges(e *resultEdit) []db.RowChange {
 		}
 		return out
 	}
+	orig := func(row []db.Value) map[int]db.Value {
+		m := map[int]db.Value{}
+		for ti, ri := range at {
+			m[ti] = row[ri]
+		}
+		return m
+	}
 	var out []db.RowChange
 	for r, row := range g.rows {
 		switch {
 		case g.deleted[r]:
-			out = append(out, db.RowChange{Kind: db.ChangeDelete, PK: pk(row)})
+			out = append(out, db.RowChange{Kind: db.ChangeDelete, PK: pk(row), Orig: orig(row)})
 		case len(g.edits[r]) > 0:
 			set := map[int]db.Value{}
 			for c, v := range g.edits[r] {
 				set[e.colMap[c]] = v
 			}
-			out = append(out, db.RowChange{Kind: db.ChangeUpdate, PK: pk(row), Set: set})
+			out = append(out, db.RowChange{Kind: db.ChangeUpdate, PK: pk(row), Set: set, Orig: orig(row)})
 		}
 	}
 	return out

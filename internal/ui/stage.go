@@ -229,12 +229,20 @@ func (g *grid) changes() []db.RowChange {
 			}
 			out = append(out, db.RowChange{Kind: db.ChangeInsert, Set: set})
 		case g.deleted[r]:
-			out = append(out, db.RowChange{Kind: db.ChangeDelete, PK: db.PKValues(g.cols, row)})
+			out = append(out, db.RowChange{Kind: db.ChangeDelete, PK: db.PKValues(g.cols, row), Orig: rowMap(row)})
 		case len(g.edits[r]) > 0:
-			out = append(out, db.RowChange{Kind: db.ChangeUpdate, PK: db.PKValues(g.cols, row), Set: maps.Clone(g.edits[r])})
+			out = append(out, db.RowChange{Kind: db.ChangeUpdate, PK: db.PKValues(g.cols, row), Set: maps.Clone(g.edits[r]), Orig: rowMap(row)})
 		}
 	}
 	return out
+}
+
+func rowMap(row []db.Value) map[int]db.Value {
+	m := make(map[int]db.Value, len(row))
+	for i, v := range row {
+		m[i] = v
+	}
+	return m
 }
 
 // originalLen is the number of rows loaded from the server (new rows are

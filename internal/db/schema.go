@@ -15,6 +15,9 @@ func (s *Session) Databases(ctx context.Context) ([]string, error) {
 	if s.isPG() {
 		return s.pgSchemas(ctx)
 	}
+	if s.isSQLite() {
+		return s.sqliteSchemas(ctx)
+	}
 	rows, err := s.query(ctx, "SHOW DATABASES")
 	if err != nil {
 		return nil, err
@@ -43,6 +46,9 @@ func (s *Session) Tables(ctx context.Context, db string) ([]Table, error) {
 	if s.isPG() {
 		return s.pgTables(ctx, db)
 	}
+	if s.isSQLite() {
+		return s.sqliteTables(ctx, db)
+	}
 	rows, err := s.query(ctx, `SELECT TABLE_NAME, TABLE_TYPE, COALESCE(TABLE_ROWS, 0)
 		FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME`, db)
 	if err != nil {
@@ -69,11 +75,17 @@ type Column struct {
 	Name, Type string
 	Nullable   bool
 	PK         bool
+	// Rowid: SQLite's rowid, standing in as the key of a table without a
+	// primary key (not a real column; SELECT * leaves it out).
+	Rowid bool
 }
 
 func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, error) {
 	if s.isPG() {
 		return s.pgColumns(ctx, db, table)
+	}
+	if s.isSQLite() {
+		return s.sqliteColumns(ctx, db, table)
 	}
 	pk := map[string]int{}
 	pkRows, err := s.query(ctx, `SELECT COLUMN_NAME, ORDINAL_POSITION FROM information_schema.KEY_COLUMN_USAGE
@@ -116,14 +128,17 @@ func (s *Session) Columns(ctx context.Context, db, table string) ([]Column, erro
 // unqualified name the editor resolved could be a temporary table hiding
 // this one; that's checked on the editor's own connection.
 func (s *Session) ResultColumns(ctx context.Context, db, table string, qualified bool) ([]Column, error) {
-	if s.isPG() && !qualified {
+	if (s.isPG() || s.isSQLite()) && !qualified {
 		c, _, release, err := s.conn(ctx, true)
 		if err != nil {
 			return nil, err
 		}
 		var temp bool
-		err = c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class
-			WHERE relnamespace = pg_my_temp_schema() AND relname = $1)`, table).Scan(&temp)
+		q := `SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = pg_my_temp_schema() AND relname = $1)`
+		if s.isSQLite() {
+			q = `SELECT EXISTS (SELECT 1 FROM temp.sqlite_schema WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view'))`
+		}
+		err = c.QueryRowContext(ctx, q, table).Scan(&temp)
 		release(err)
 		if err != nil {
 			return nil, err
@@ -140,6 +155,9 @@ func (s *Session) ResultColumns(ctx context.Context, db, table string, qualified
 func (s *Session) SchemaColumns(ctx context.Context, db string) (map[string][]string, error) {
 	if s.isPG() {
 		return s.pgSchemaColumns(ctx, db)
+	}
+	if s.isSQLite() {
+		return s.sqliteSchemaColumns(ctx, db)
 	}
 	rows, err := s.query(ctx, `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION`, db)

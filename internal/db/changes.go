@@ -27,6 +27,11 @@ type RowChange struct {
 	// Set maps column index → new value (update), or holds every column's
 	// value for an insert (Value.Default means "let the server decide").
 	Set map[int]Value
+	// Orig holds the row's loaded values by column index. When the key is
+	// SQLite's rowid (which VACUUM may renumber) updates and deletes also
+	// match these, so a renumbered row fails the one-row check instead of
+	// changing another row.
+	Orig map[int]Value
 }
 
 // Statement is one parameterised statement plus a human-readable rendering.
@@ -53,13 +58,28 @@ func BuildChanges(d Dialect, database, table string, cols []Column, changes []Ro
 	target := d.Qualify(database, table)
 	n := 0 // placeholders used so far in the current statement
 	ph := func() string { n++; return d.Placeholder(n) }
-	where := func(pk []Value) (string, string, []any) {
+	rowid := false
+	for _, ci := range pkIdx {
+		rowid = rowid || cols[ci].Rowid
+	}
+	where := func(pk []Value, orig map[int]Value) (string, string, []any) {
 		var parts, disp []string
 		var args []any
 		for i, ci := range pkIdx {
 			parts = append(parts, d.QuoteIdent(cols[ci].Name)+" = "+ph())
 			disp = append(disp, d.QuoteIdent(cols[ci].Name)+" = "+d.QuoteLiteral(pk[i]))
 			args = append(args, pk[i].arg())
+		}
+		if rowid {
+			for ci, c := range cols {
+				v, ok := orig[ci]
+				if !ok || c.Rowid {
+					continue
+				}
+				parts = append(parts, d.QuoteIdent(c.Name)+" IS "+ph())
+				disp = append(disp, d.QuoteIdent(c.Name)+" IS "+d.QuoteLiteral(v))
+				args = append(args, v.arg())
+			}
 		}
 		return strings.Join(parts, " AND "), strings.Join(disp, " AND "), args
 	}
@@ -73,7 +93,7 @@ func BuildChanges(d Dialect, database, table string, cols []Column, changes []Ro
 			lim := d.LimitOne()
 			switch kind {
 			case ChangeDelete:
-				w, wd, args := where(ch.PK)
+				w, wd, args := where(ch.PK, ch.Orig)
 				out = append(out, Statement{
 					SQL:     fmt.Sprintf("DELETE FROM %s WHERE %s%s", target, w, lim),
 					Args:    args,
@@ -99,7 +119,7 @@ func BuildChanges(d Dialect, database, table string, cols []Column, changes []Ro
 					}
 					disp = append(disp, d.QuoteIdent(cols[ci].Name)+" = "+d.QuoteLiteral(v))
 				}
-				w, wd, wargs := where(ch.PK)
+				w, wd, wargs := where(ch.PK, ch.Orig)
 				out = append(out, Statement{
 					SQL:     fmt.Sprintf("UPDATE %s SET %s WHERE %s%s", target, strings.Join(sets, ", "), w, lim),
 					Args:    append(args, wargs...),
@@ -111,7 +131,7 @@ func BuildChanges(d Dialect, database, table string, cols []Column, changes []Ro
 				var args []any
 				for ci := range cols {
 					v, ok := ch.Set[ci]
-					if !ok || v.Default {
+					if !ok || v.Default || (cols[ci].Rowid && (v.Null || len(v.Raw) == 0)) {
 						continue
 					}
 					names = append(names, d.QuoteIdent(cols[ci].Name))
@@ -213,6 +233,10 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 			s.txSet(false, false, lostClosed)
 			return err
 		}
+		if s.isSQLite() {
+			s.txSet(join && !sqliteAutocommit(c), false, "")
+			return err
+		}
 		if s.isPG() {
 			status, closed := pgTxStatus(c)
 			switch {
@@ -266,10 +290,18 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 			return settle(err)
 		}
 	}
-	// Cancel a statement stuck on a lock when ctx ends.
+	// Cancel a statement stuck on a lock when ctx ends: SQLite interrupts
+	// in-process through ctx, servers get KILL / pg_cancel_backend.
+	execCtx := bg
+	if s.isSQLite() {
+		execCtx = ctx
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
+		if s.isSQLite() {
+			return
+		}
 		select {
 		case <-done:
 		case <-ctx.Done():
@@ -286,7 +318,7 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 	affected := make([]int64, len(stmts))
 	for i, st := range stmts {
 		t0 := time.Now()
-		res, err := c.ExecContext(bg, st.SQL, st.Args...)
+		res, err := c.ExecContext(execCtx, st.SQL, st.Args...)
 		s.log.add(st.Display, time.Since(t0), err)
 		if err != nil {
 			if ctx.Err() != nil {

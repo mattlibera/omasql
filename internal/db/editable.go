@@ -36,7 +36,8 @@ func (t tok) ident() bool         { return t.kind == 'w' || t.kind == 'q' }
 // tokens splits a statement for source parsing; ok is false for things
 // this parser doesn't follow (MySQL executable comments).
 func tokens(d Dialect, s string) ([]tok, bool) {
-	pg := d == Postgres
+	lite := d == SQLite
+	pg := d == Postgres || lite // "…" identifiers, -- comments anywhere, no #
 	var out []tok
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -53,11 +54,11 @@ func tokens(d Dialect, s string) ([]tok, bool) {
 			if !pg && (strings.HasPrefix(s[i:], "/*!") || strings.HasPrefix(s[i:], "/*M!")) {
 				return nil, false
 			}
-			// Postgres comments nest; MySQL's don't.
+			// Postgres comments nest; MySQL's and SQLite's don't.
 			depth, j := 1, i+2
 			for j < len(s) && depth > 0 {
 				switch {
-				case pg && strings.HasPrefix(s[j:], "/*"):
+				case d == Postgres && strings.HasPrefix(s[j:], "/*"):
 					depth++
 					j += 2
 				case strings.HasPrefix(s[j:], "*/"):
@@ -68,7 +69,14 @@ func tokens(d Dialect, s string) ([]tok, bool) {
 				}
 			}
 			i = j - 1
-		case c == '`' && !pg, c == '"' && pg:
+		case c == '[' && lite:
+			j := strings.IndexByte(s[i:], ']')
+			if j < 0 {
+				return nil, false
+			}
+			out = append(out, tok{'q', s[i+1 : i+j]})
+			i += j
+		case c == '`' && (!pg || lite), c == '"' && pg:
 			j := skipQuoted(s, i, c, false)
 			out = append(out, tok{'q', strings.ReplaceAll(s[i+1:min(j, len(s))], string([]byte{c, c}), string(c))})
 			i = j
@@ -81,7 +89,7 @@ func tokens(d Dialect, s string) ([]tok, bool) {
 			}
 			out = append(out, tok{'s', s[i:min(j+1, len(s))]})
 			i = j
-		case c == '$' && pg:
+		case c == '$' && d == Postgres:
 			if tag, ok := dollarTag(s, i); ok {
 				end := strings.Index(s[i+len(tag):], tag)
 				if end < 0 {
@@ -259,6 +267,8 @@ func niladic(d Dialect, w string) bool {
 
 // fold applies Postgres's lower-casing of unquoted identifiers.
 func fold(d Dialect, t tok) string {
+	// SQLite identifiers are case-insensitive quoted or not: compared with
+	// EqualFold, never folded.
 	if d == Postgres && t.kind == 'w' {
 		return strings.ToLower(t.text)
 	}
@@ -302,6 +312,9 @@ func parseItem(d Dialect, ts []tok) selItem {
 // identEq compares identifiers already folded: MySQL column names are
 // case-insensitive, Postgres's are exact once folded.
 func identEq(d Dialect, a, b string) bool {
+	if d == SQLite {
+		return strings.EqualFold(a, b)
+	}
 	if d == Postgres {
 		return a == b
 	}
@@ -340,8 +353,10 @@ func (s ResultSource) Map(d Dialect, table []Column, result []string) ([]int, st
 		case it.expr:
 			out = append(out, -1)
 		case it.star:
-			for ti := range table {
-				add(ti)
+			for ti, c := range table {
+				if !c.Rowid { // * leaves SQLite's rowid out
+					add(ti)
+				}
 			}
 		default:
 			found := -1

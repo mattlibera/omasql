@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,6 +15,11 @@ type Value struct {
 	Raw     []byte
 	Binary  bool
 	Default bool // only for staged edits: use the column default
+	// Kind is SQLite's storage class for values read from SQLite: 'i'
+	// integer, 'f' real, 0 otherwise. It makes the value go back as the
+	// same type when matched (a column with no declared type compares
+	// 1 and '1' as different).
+	Kind byte
 }
 
 func (v Value) arg() any {
@@ -22,6 +28,16 @@ func (v Value) arg() any {
 	}
 	if v.Binary {
 		return v.Raw
+	}
+	switch v.Kind {
+	case 'i':
+		if n, err := strconv.ParseInt(string(v.Raw), 10, 64); err == nil {
+			return n
+		}
+	case 'f':
+		if f, err := strconv.ParseFloat(string(v.Raw), 64); err == nil {
+			return f
+		}
 	}
 	return string(v.Raw)
 }
@@ -204,14 +220,21 @@ func (s *Session) FetchPage(ctx context.Context, r PageRequest) (Page, error) {
 		return Page{}, errors.New("the filter must be one condition (no ;)")
 	}
 	start := time.Now()
-	rows, err := s.query(ctx, q, args...)
-	if err != nil {
-		return Page{}, err
-	}
-	defer rows.Close()
-	_, vals, err := s.scanAll(rows)
-	if err != nil {
-		return Page{}, err
+	var vals [][]Value
+	if s.isSQLite() {
+		var err error
+		if vals, err = s.sqliteFetch(ctx, q, args); err != nil {
+			return Page{}, err
+		}
+	} else {
+		rows, err := s.query(ctx, q, args...)
+		if err != nil {
+			return Page{}, err
+		}
+		defer rows.Close()
+		if _, vals, err = s.scanAll(rows); err != nil {
+			return Page{}, err
+		}
 	}
 	_, keyset := KeyColumns(r)
 	p := Page{Took: time.Since(start), Keyset: keyset}

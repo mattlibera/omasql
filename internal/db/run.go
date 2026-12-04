@@ -67,8 +67,11 @@ var ErrMultipleStatements = errors.New("one statement at a time (run all to run 
 // pinned editor connection, or a pooled one. release must be called.
 func (s *Session) conn(ctx context.Context, pin bool) (c *sql.Conn, id int64, release func(err error), err error) {
 	idSQL := "SELECT CONNECTION_ID()"
-	if s.isPG() {
+	switch {
+	case s.isPG():
 		idSQL = "SELECT pg_backend_pid()"
+	case s.isSQLite():
+		idSQL = "SELECT 0" // no server: cancelling interrupts in-process
 	}
 	if !pin {
 		if c, err = s.db.Conn(ctx); err != nil {
@@ -179,6 +182,10 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) 
 		}
 	}
 	defer func() { res.Database = useDB }()
+	if s.isSQLite() {
+		res, err = s.sqliteRun(ctx, conn, stmt, sink)
+		return res, err
+	}
 	done := make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(done) }) }

@@ -60,6 +60,9 @@ func pgSocketCandidates(port int) []string {
 }
 
 func ResolveTarget(ctx context.Context, c config.Connection, d Deps) (Target, error) {
+	if c.IsSQLite() {
+		return Target{Network: "file", Addr: c.Path}, nil
+	}
 	hostport := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	switch c.Transport {
 	case config.TCP:
@@ -181,7 +184,7 @@ func (s *Session) useSQL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case s.use == "":
+	case s.use == "" || s.isSQLite():
 		return ""
 	case s.isPG():
 		return "SET search_path TO " + Postgres.QuoteIdent(s.use) + ", public"
@@ -231,6 +234,9 @@ func openDB(ctx context.Context, mc *mysql.Config) (*sql.DB, error) {
 func Open(ctx context.Context, c config.Connection, password string, t Target) (*Session, error) {
 	if c.IsPostgres() {
 		return openPostgres(ctx, c, password, t)
+	}
+	if c.IsSQLite() {
+		return openSQLite(ctx, c, t)
 	}
 	mc := mysqlConfig(c, password, t)
 	ro := c.IsReadOnly()

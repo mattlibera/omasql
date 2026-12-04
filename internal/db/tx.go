@@ -44,7 +44,7 @@ func Effect(d Dialect, stmt string) TxEffect {
 	if len(w) == 0 {
 		return EffSession
 	}
-	pg := d == Postgres
+	pg := d == Postgres || d == SQLite // transactional DDL, END, no SET autocommit
 	at := func(i int, s string) bool { return i < len(w) && w[i] == s }
 	has := func(s string) bool {
 		for _, x := range w {
@@ -89,7 +89,14 @@ func Effect(d Dialect, stmt string) TxEffect {
 			return EffSession
 		}
 	}
-	if pg {
+	if d == SQLite {
+		switch w[0] {
+		case "VACUUM", "ATTACH", "DETACH":
+			return EffNoTx
+		case "PRAGMA":
+			return EffSession
+		}
+	} else if pg {
 		switch {
 		case w[0] == "VACUUM",
 			(w[0] == "CREATE" || w[0] == "DROP") && (at(1, "DATABASE") || at(1, "TABLESPACE")),
@@ -231,6 +238,9 @@ func (s *Session) Rollback(ctx context.Context) error {
 // keep an idle transaction (or its locks) alive. While a statement runs it
 // does nothing.
 func (s *Session) TxAlive(ctx context.Context) error {
+	if s.isSQLite() {
+		return nil // a local file: the connection can't be dropped under us
+	}
 	if open, _ := s.txPeek(); !open {
 		return nil
 	}
@@ -272,6 +282,9 @@ func discard(c *sql.Conn) {
 
 // serverIdent is an SQL expression naming the server a connection is on.
 func (s *Session) serverIdent() string {
+	if s.isSQLite() {
+		return "'file'"
+	}
 	if s.isPG() {
 		return "coalesce(inet_server_addr()::text, '') || ':' || coalesce(inet_server_port()::text, '') || ':' || pg_postmaster_start_time()::text"
 	}
@@ -285,6 +298,19 @@ func isBadConn(err error) bool {
 // afterStmt updates the transaction state after stmt ran on the editor's
 // connection c, and reports whether c is broken.
 func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int64, err error) (broken bool) {
+	if s.isSQLite() {
+		was, _ := s.txPeek()
+		open := !sqliteAutocommit(c)
+		lost := ""
+		if was && !open && err != nil {
+			lost = "SQLite rolled the transaction back after the error"
+		}
+		s.txSet(open, false, lost)
+		if err == nil && eff == EffWrite {
+			s.txRecord(stmt, affected)
+		}
+		return false
+	}
 	if s.isPG() {
 		status, closed := pgTxStatus(c)
 		if closed || isBadConn(err) {

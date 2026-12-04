@@ -21,6 +21,7 @@ func SplitStatements(src string) []Stmt { return Split(MySQL, src) }
 // quoting and backslashes only in E” strings.
 func Split(d Dialect, src string) []Stmt {
 	pg := d == Postgres
+	lite := d == SQLite
 	var out []Stmt
 	start := 0
 	emit := func(end int) {
@@ -31,12 +32,18 @@ func Split(d Dialect, src string) []Stmt {
 	for i := 0; i < len(src); i++ {
 		switch c := src[i]; {
 		case c == '\'':
-			escapes := !pg || (i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i < 2 || !isIdentByte(src[i-2])))
+			escapes := !lite && (!pg || (i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i < 2 || !isIdentByte(src[i-2]))))
 			i = skipQuoted(src, i, c, escapes)
 		case c == '"':
-			i = skipQuoted(src, i, c, !pg)
+			i = skipQuoted(src, i, c, !pg && !lite)
 		case c == '`' && !pg:
 			i = skipQuoted(src, i, c, false)
+		case c == '[' && lite:
+			if j := strings.IndexByte(src[i:], ']'); j >= 0 {
+				i += j
+			} else {
+				i = len(src)
+			}
 		case c == '$' && pg:
 			if tag, ok := dollarTag(src, i); ok {
 				if j := strings.Index(src[i+len(tag):], tag); j >= 0 {
@@ -45,7 +52,7 @@ func Split(d Dialect, src string) []Stmt {
 					i = len(src)
 				}
 			}
-		case (c == '#' && !pg) || (c == '-' && strings.HasPrefix(src[i:], "--") && (pg || strings.HasPrefix(src[i:], "-- ") || strings.HasPrefix(src[i:], "--\n"))):
+		case (c == '#' && !pg && !lite) || (c == '-' && strings.HasPrefix(src[i:], "--") && (pg || lite || strings.HasPrefix(src[i:], "-- ") || strings.HasPrefix(src[i:], "--\n"))):
 			if j := strings.IndexByte(src[i:], '\n'); j >= 0 {
 				i += j
 			} else {
@@ -58,12 +65,28 @@ func Split(d Dialect, src string) []Stmt {
 				i = len(src)
 			}
 		case c == ';':
+			if lite && inTrigger(src[start:i]) {
+				continue // CREATE TRIGGER … BEGIN …; …; END
+			}
 			emit(i)
 			start = i + 1
 		}
 	}
 	emit(len(src))
 	return out
+}
+
+// inTrigger reports a SQLite CREATE TRIGGER whose body hasn't reached END.
+func inTrigger(s string) bool {
+	w := words(s)
+	if len(w) < 2 || w[0] != "CREATE" {
+		return false
+	}
+	trig := false
+	for _, x := range w[1:min(len(w), 4)] {
+		trig = trig || x == "TRIGGER"
+	}
+	return trig && w[len(w)-1] != "END"
 }
 
 func isIdentByte(c byte) bool {
