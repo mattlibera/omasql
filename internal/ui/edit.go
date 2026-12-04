@@ -23,7 +23,18 @@ type menuItem struct {
 
 // cellTarget is the cell being edited; seq and gen detect that the grid
 // was replaced or its rows reloaded meanwhile (row would be stale).
-type cellTarget struct{ row, col, seq, gen int }
+type cellTarget struct {
+	row, col, seq, gen int
+	query              bool // a query result, not the Data tab
+}
+
+// targetGrid is the grid a cell edit was started in.
+func (m *Model) targetGrid(t cellTarget) *grid {
+	if t.query {
+		return &m.q.res
+	}
+	return &m.grid
+}
 
 type commitDoneMsg struct {
 	seq int
@@ -46,8 +57,14 @@ func (m Model) editBlocked() string {
 		return "a commit is running"
 	case m.switchingRO:
 		return "switching read-only"
-	case m.mainTab == mainQuery || g.static:
-		return "query results are read-only — open the table from [2] to edit it"
+	case m.mainTab == mainQuery:
+		if why := m.resultEditBlocked(); why != "" {
+			return why
+		}
+	case g.static:
+		return "this view is read-only"
+	}
+	switch {
 	case g.cols == nil || g.loading:
 		return "still loading"
 	case m.active != nil && m.active.IsReadOnly():
@@ -74,7 +91,14 @@ func (m Model) gridEdit(a string) (Model, tea.Cmd, bool) {
 	editing := map[string]bool{"edit_cell": true, "edit_cell_external": true, "set_null": true, "new_row": true,
 		"dup_row": true, "delete_row": true, "undo_change": true, "redo_change": true, "discard": true, "commit": true}
 	if editing[a] {
-		if why := m.editBlocked(); why != "" {
+		why := m.editBlocked()
+		if why == "" && (a == "edit_cell" || a == "edit_cell_external" || a == "set_null") {
+			why = m.cellBlocked()
+		}
+		if why == "" && m.mainTab == mainQuery && (a == "new_row" || a == "dup_row") {
+			why = "rows are added from the Data tab — open the table from [2]"
+		}
+		if why != "" {
 			return m.flashErr(why), nil, true
 		}
 	}
@@ -96,7 +120,7 @@ func (m Model) gridEdit(a string) (Model, tea.Cmd, bool) {
 			mm, cmd := m.editCellExternal()
 			return mm, cmd, true
 		}
-		m.editTarget = cellTarget{g.cur, g.col, g.seq, g.gen}
+		m.editTarget = cellTarget{g.cur, g.col, g.seq, g.gen, m.mainTab == mainQuery}
 		m.modal = modalCellEdit
 		m.input.SetValue(text)
 		m.input.CursorEnd()
@@ -174,6 +198,9 @@ func (m Model) gridEdit(a string) (Model, tea.Cmd, bool) {
 			m.modal = modalConfirmDiscard
 		}
 	case "commit":
+		if m.mainTab == mainQuery {
+			return m.reviewResultCommit()
+		}
 		return m.reviewCommit()
 	case "copy":
 		m = m.openMenu("Copy", m.copyItems())
@@ -208,6 +235,9 @@ func (m Model) reviewCommit() (Model, tea.Cmd, bool) {
 }
 
 func (m Model) applyCommit() (Model, tea.Cmd) {
+	if m.commitResult {
+		return m.applyResultCommit()
+	}
 	stmts, sess, seq := m.commitStmts, m.sess, m.grid.seq
 	m.commitStmts = nil
 	m.committing = true
@@ -250,7 +280,7 @@ func (m Model) editCellExternal() (Model, tea.Cmd) {
 	}
 	f.WriteString(text)
 	f.Close()
-	target := cellTarget{g.cur, g.col, g.seq, g.gen}
+	target := cellTarget{g.cur, g.col, g.seq, g.gen, m.mainTab == mainQuery}
 	parts := editorCommand()
 	cmd := exec.Command(parts[0], append(parts[1:], f.Name())...)
 	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
@@ -271,10 +301,11 @@ func (m Model) onCellEditDone(msg cellEditDoneMsg) Model {
 	if text == msg.original {
 		return m
 	}
-	if t := msg.target; t.seq != m.grid.seq || t.gen != m.grid.gen {
+	g := m.targetGrid(msg.target)
+	if t := msg.target; t.seq != g.seq || t.gen != g.gen {
 		return m.flashErr("the table reloaded while editing; nothing was staged")
 	}
-	m.grid.setCell(msg.target.row, msg.target.col, db.Value{Raw: []byte(text)})
+	g.setCell(msg.target.row, msg.target.col, db.Value{Raw: []byte(text)})
 	return m
 }
 
@@ -296,7 +327,7 @@ func (m Model) cellMenuItems() []menuItem {
 	g := m.activeGrid()
 	setVal := func(v db.Value, label string) menuItem {
 		return menuItem{label: label, act: func(m Model) (Model, tea.Cmd) {
-			if why := m.editBlocked(); why != "" {
+			if why := m.cellBlocked(); why != "" {
 				return m.flashErr(why), nil
 			}
 			g := m.activeGrid()

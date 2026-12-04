@@ -44,7 +44,8 @@ func (m Model) toggleReadOnly() (Model, tea.Cmd) {
 	if why := m.busy(); why != "" {
 		return m.flashErr(why), nil
 	}
-	if n := m.grid.pending(); n > 0 {
+	if g := m.staged(); g != nil {
+		n := g.pending()
 		return m.flashErr(fmt.Sprintf("%d staged changes — commit (%s) or discard (%s) first",
 			n, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
 	}

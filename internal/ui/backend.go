@@ -30,6 +30,7 @@ type Session interface {
 	SchemaColumns(ctx context.Context, database string) (map[string][]string, error)
 	Log() []db.LogEntry
 	ApplyChanges(ctx context.Context, stmts []db.Statement) error
+	ApplyInEditor(ctx context.Context, stmts []db.Statement) error
 	Structure(ctx context.Context, database, table string) (*db.Structure, error)
 	ReferencedBy(ctx context.Context, database, table string) ([]db.Reference, error)
 	Processes(ctx context.Context) (db.Result, error)

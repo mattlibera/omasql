@@ -37,6 +37,8 @@ type queryState struct {
 	startedAt    time.Time
 	results      []db.Result // one per statement from the last run
 	resIdx       int
+	runDB        string              // database (schema) selected when the last run started
+	srcs         map[int]*resultEdit // per result: can it be edited
 }
 
 type pendingRun struct {
@@ -175,6 +177,10 @@ func (m Model) startRun(sql string, all bool) (Model, tea.Cmd) {
 	if m.q.running {
 		return m, nil
 	}
+	if n := m.q.res.pending(); n > 0 {
+		return m.flashErr(fmt.Sprintf("%d staged changes in the results — commit (%s) or discard (%s) first",
+			n, m.km.Key(keymap.Grid, "commit"), m.km.Key(keymap.Grid, "discard"))), nil
+	}
 	if m.connecting != "" || m.switchingRO {
 		// The session is about to be replaced, which would roll back
 		// whatever this opens.
@@ -220,6 +226,10 @@ func (m Model) execRun(sql string, all bool) (Model, tea.Cmd) {
 	m.q.running, m.q.cancel = true, cancel
 	m.q.startedAt = time.Now()
 	m.q.runSeq++
+	m.q.srcs, m.q.runDB = nil, m.database
+	if m.q.runDB == "" && m.active != nil {
+		m.q.runDB = m.active.Database
+	}
 	m.q.res.setMessage(m.st.Muted.Render("running… (ctrl+c to cancel)"))
 	seq, sess, connID := m.q.runSeq, m.sess, m.connID()
 	return m, func() tea.Msg {
@@ -272,7 +282,7 @@ func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
 	default:
 		m.showResult(len(msg.results) - 1)
 	}
-	return m, tea.Batch(m.loadLists(), notifyCmd, txCmd)
+	return m, tea.Batch(m.loadLists(), notifyCmd, txCmd, m.sourceCmd())
 }
 
 // showResult displays result i of the last run.

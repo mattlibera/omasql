@@ -49,6 +49,24 @@ type fakeSession struct {
 	dropTx    bool // the next TxAlive finds the connection gone
 	pg        bool
 	closed    bool
+
+	selects  map[string]db.Result // SELECT results by statement text
+	inEditor []db.Statement       // ApplyInEditor batches
+	applyErr error
+}
+
+func (f *fakeSession) ApplyInEditor(_ context.Context, stmts []db.Statement) error {
+	if f.applyErr != nil {
+		return f.applyErr
+	}
+	if !f.tx.Open {
+		f.tx = db.TxState{Open: true, Since: time.Now()}
+	}
+	for _, st := range stmts {
+		f.inEditor = append(f.inEditor, st)
+		f.tx.Writes = append(f.tx.Writes, db.TxWrite{SQL: st.Display, Affected: 1})
+	}
+	return nil
 }
 
 func (f *fakeSession) SetManualCommit(on bool) { f.manual = on; f.manualSet = append(f.manualSet, on) }
@@ -140,6 +158,10 @@ func (f *fakeSession) Run(ctx context.Context, stmt string) (db.Result, error) {
 
 func (f *fakeSession) run(_ context.Context, stmt string) (db.Result, error) {
 	f.ran = append(f.ran, stmt)
+	if r, ok := f.selects[strings.TrimSpace(stmt)]; ok {
+		r.SQL = stmt
+		return r, nil
+	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(stmt)), "select") {
 		return db.Result{SQL: stmt, HasRows: true, Columns: []string{"n"}, Rows: [][]db.Value{{{Raw: []byte("42")}}}}, nil
 	}
