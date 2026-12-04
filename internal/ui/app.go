@@ -788,8 +788,11 @@ func (m *Model) rebuildConnList() {
 	var items []item
 	for _, c := range m.allConns() {
 		glyph := map[config.Transport]string{config.Docker: "docker", config.SSH: "ssh", config.Socket: "sock"}[c.Transport]
-		if c.IsPostgres() {
+		switch {
+		case c.IsPostgres():
 			glyph = strings.TrimSpace("pg " + glyph)
+		case c.IsSQLite():
+			glyph = "sqlite"
 		}
 		right := strings.TrimSpace(c.Group + " " + glyph)
 		if c.Ephemeral {

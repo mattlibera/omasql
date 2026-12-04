@@ -84,6 +84,8 @@ func runImport(ctx context.Context, args []string, f importFlags) error {
 	switch {
 	case container == "" && d == db.Postgres:
 		container = "public"
+	case container == "" && d == db.SQLite:
+		container = "main"
 	case container == "":
 		container = c.Database
 	}

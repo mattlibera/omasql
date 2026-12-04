@@ -63,6 +63,8 @@ func humanBytes(n int) string {
 
 func humanRows(n int64) string {
 	switch {
+	case n < 0:
+		return "" // unknown (SQLite keeps no estimate)
 	case n >= 1_000_000:
 		return fmt.Sprintf("%.1fM", float64(n)/1e6)
 	case n >= 10_000:

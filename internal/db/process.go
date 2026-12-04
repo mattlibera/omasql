@@ -3,12 +3,16 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
 
 // Processes lists server threads, longest-running first.
 func (s *Session) Processes(ctx context.Context) (Result, error) {
+	if s.isSQLite() {
+		return Result{}, errNoServer
+	}
 	start := time.Now()
 	var rows *sql.Rows
 	var err error
@@ -29,7 +33,12 @@ func (s *Session) Processes(ctx context.Context) (Result, error) {
 }
 
 // Kill stops a thread's current statement, or the whole connection.
+var errNoServer = errors.New("SQLite has no server processes: it's a file")
+
 func (s *Session) Kill(ctx context.Context, id int64, connection bool) error {
+	if s.isSQLite() {
+		return errNoServer
+	}
 	q := fmt.Sprintf("KILL QUERY %d", id)
 	if connection {
 		q = fmt.Sprintf("KILL %d", id)

@@ -74,6 +74,17 @@ func (m Model) dumpMenuItems() []menuItem {
 func (m Model) dumpArgs(path string) []string {
 	id, pg := m.active.ID, m.dialect() == db.Postgres
 	q := db.Postgres.QuoteIdent
+	if m.dialect() == db.SQLite {
+		switch m.ex.kind {
+		case "dump-table":
+			return []string{"dump", id, m.ex.table, "-o", path, "--pause"}
+		case "dump-db":
+			return []string{"dump", id, "-o", path, "--pause"}
+		case "import":
+			return []string{"import", id, m.ex.table, path, "-d", m.database, "--pause"}
+		}
+		return []string{"restore", id, path, "--pause"}
+	}
 	switch m.ex.kind {
 	case "dump-table":
 		if pg {

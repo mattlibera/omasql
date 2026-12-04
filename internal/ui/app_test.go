@@ -48,6 +48,7 @@ type fakeSession struct {
 	alive     int
 	dropTx    bool // the next TxAlive finds the connection gone
 	pg        bool
+	lite      bool
 	closed    bool
 
 	selects   map[string]db.Result // SELECT results by statement text
@@ -210,6 +211,9 @@ func (f *fakeSession) Info() db.Info {
 	if f.pg {
 		i.Dialect = db.Postgres
 	}
+	if f.lite {
+		i.Dialect, i.ServerVersion, i.Target = db.SQLite, "SQLite 3.54.1", "file /data/app.sqlite"
+	}
 	return i
 }
 func (f *fakeSession) Databases(context.Context) ([]string, error) {
@@ -311,7 +315,7 @@ func (b *fakeBackend) Connect(_ context.Context, c config.Connection, pw string)
 			return nil, err
 		}
 	}
-	b.sess = &fakeSession{rows: 250}
+	b.sess = &fakeSession{rows: 250, lite: c.IsSQLite()}
 	return b.sess, nil
 }
 func (b *fakeBackend) SetReadOnly(_ context.Context, s Session, ro bool) (Session, error) {

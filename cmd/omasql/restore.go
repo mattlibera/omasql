@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -122,6 +124,9 @@ func human(n int64) string {
 // typed, anything else a y.
 func confirmRestore(c config.Connection, file string) error {
 	target := c.Database
+	if c.IsSQLite() {
+		target = filepath.Base(c.Path)
+	}
 	if target == "" {
 		target = c.ID
 	}
@@ -186,6 +191,27 @@ func runRestore(cmd *cobra.Command, args []string, yes bool, database string) er
 	}
 	defer in.close()
 	ctx := cmd.Context()
+	if c, err := findConnection(ctx, own[0]); err == nil && c.IsSQLite() {
+		if in.custom {
+			return errors.New("this is a pg_dump custom-format archive; the connection is a SQLite file")
+		}
+		if c.IsReadOnly() {
+			return errors.New("the connection is read-only (env = production); restore into a writable copy")
+		}
+		if !yes {
+			if err := confirmRestore(c, own[1]); err != nil {
+				return err
+			}
+		}
+		inv, err := sqliteRestore(c, exec.LookPath, extra)
+		if err != nil {
+			return err
+		}
+		stop := progress(in, "restoring", nil)
+		err = runSQLiteClient(inv, in.r, os.Stdout)
+		stop()
+		return err
+	}
 	o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
 	if err != nil {
 		return err

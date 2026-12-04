@@ -41,6 +41,9 @@ func openTunnel(ctx context.Context, id, bind string, port int) (*openedTunnel, 
 	if err != nil {
 		return nil, err
 	}
+	if c.IsSQLite() {
+		return nil, errSQLiteTunnel
+	}
 	pw, err := ui.NewRealBackend().Password(ctx, c)
 	if errors.Is(err, secrets.ErrNeedsPrompt) {
 		pw, err = promptPassword(c)
@@ -230,6 +233,13 @@ func newShellCmd() *cobra.Command {
 				return errors.New("shell takes one connection")
 			}
 			ctx := cmd.Context()
+			if c, err := findConnection(ctx, own[0]); err == nil && c.IsSQLite() {
+				inv, err := sqliteShell(c, client, exec.LookPath, extra)
+				if err != nil {
+					return err
+				}
+				return runSQLiteClient(inv, os.Stdin, os.Stdout)
+			}
 			o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
 			if err != nil {
 				return err
@@ -262,6 +272,13 @@ func newDumpCmd() *cobra.Command {
 					return errors.New("dump needs a connection")
 				}
 				ctx := cmd.Context()
+				if c, err := findConnection(ctx, own[0]); err == nil && c.IsSQLite() {
+					inv, err := sqliteDump(c, exec.LookPath, own[1:])
+					if err != nil {
+						return err
+					}
+					return writeOutput(output, func(w io.Writer) error { return runSQLiteClient(inv, os.Stdin, w) })
+				}
 				o, err := openTunnel(ctx, own[0], "127.0.0.1", 0)
 				if err != nil {
 					return err

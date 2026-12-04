@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -159,6 +160,9 @@ func (m *Model) openQuery(text, name, path string) {
 func (m Model) confirmTarget() string {
 	if m.active == nil || m.active.Env == "local" {
 		return ""
+	}
+	if m.active.IsSQLite() {
+		return filepath.Base(m.active.Path) // every SQLite file has a "main"
 	}
 	if m.database != "" {
 		return m.database
