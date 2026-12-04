@@ -94,7 +94,13 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `gd` / `gr` / `ctrl+o` | follow a foreign key to the row it references / open the rows that reference this one / jump back (across databases and schemas too) |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
-| `ctrl+t` / `c` `D` in query results | manual commit on/off / commit or roll back the editor's transaction |
+| `ctrl+t` / `c` `D` in query results | manual commit on/off / commit or roll back the editor's transaction (staged result edits first) |
+
+## Editing query results
+
+The result of a single-table `SELECT` that includes the primary key can be edited like the Data tab: `i` edits a cell (`e` in `$EDITOR`, `ctrl+n` NULL), `dd` deletes a row, `z` undoes, `c` reviews and commits, `D` discards. Plain column references and `*` are editable; aliases and expressions stay read-only. Joins, `GROUP BY`, `DISTINCT`, `UNION`, CTEs, views and tables without a primary key are read-only, and the edit keys say why. New rows are added from the Data tab.
+
+When the editor has a transaction open or manual commit is on, the edits join that transaction (`y` to apply; `c` commits it later with the usual review). Otherwise they commit on their own, like the Data tab. Either way every `UPDATE`/`DELETE` must match exactly one row or the batch is undone, and the statement is re-run afterwards so the grid shows what the server has.
 
 ## Transactions
 
