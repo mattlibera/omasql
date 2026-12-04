@@ -39,28 +39,40 @@ const (
 )
 
 type Connection struct {
-	ID        string      `toml:"id"`
-	Engine    string      `toml:"engine"` // mysql (default) | postgres
-	Name      string      `toml:"name"`
-	Group     string      `toml:"group"`
-	Color     string      `toml:"color"`
-	Env       string      `toml:"env"`
-	ReadOnly  *bool       `toml:"readonly"`
-	Transport Transport   `toml:"transport"`
-	Host      string      `toml:"host"`
-	Port      int         `toml:"port"`
-	Socket    string      `toml:"socket"`
-	User      string      `toml:"user"`
-	Database  string      `toml:"database"`
-	Password  string      `toml:"password"`
-	SSL       string      `toml:"ssl"`
-	SSH       *SSHOpts    `toml:"ssh"`
-	Docker    *DockerOpts `toml:"docker"`
+	ID       string `toml:"id"`
+	Engine   string `toml:"engine"` // mysql (default) | postgres
+	Name     string `toml:"name"`
+	Group    string `toml:"group"`
+	Color    string `toml:"color"`
+	Env      string `toml:"env"`
+	ReadOnly *bool  `toml:"readonly"`
+	// ManualCommit: editor writes start a transaction to commit or roll
+	// back by hand (default: on for staging and production).
+	ManualCommit *bool       `toml:"manual_commit"`
+	Transport    Transport   `toml:"transport"`
+	Host         string      `toml:"host"`
+	Port         int         `toml:"port"`
+	Socket       string      `toml:"socket"`
+	User         string      `toml:"user"`
+	Database     string      `toml:"database"`
+	Password     string      `toml:"password"`
+	SSL          string      `toml:"ssl"`
+	SSH          *SSHOpts    `toml:"ssh"`
+	Docker       *DockerOpts `toml:"docker"`
 
 	// Not stored: set for discovered or project (.env) connections.
 	Ephemeral    bool   `toml:"-"`
 	Secret       string `toml:"-"` // used when Password == "inline"
 	SavePassword string `toml:"-"` // password spec to write if the user saves it
+}
+
+// UsesManualCommit returns the explicit manual_commit value, or true for
+// staging and production.
+func (c Connection) UsesManualCommit() bool {
+	if c.ManualCommit != nil {
+		return *c.ManualCommit
+	}
+	return c.Env == "staging" || c.Env == "production"
 }
 
 // IsReadOnly returns the explicit readonly value, or true for production.

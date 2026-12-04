@@ -152,3 +152,20 @@ func TestPostgresEngine(t *testing.T) {
 		t.Fatal("engine not saved")
 	}
 }
+
+func TestUsesManualCommit(t *testing.T) {
+	off := false
+	for _, tc := range []struct {
+		c    Connection
+		want bool
+	}{
+		{Connection{Env: "local"}, false},
+		{Connection{Env: "staging"}, true},
+		{Connection{Env: "production"}, true},
+		{Connection{Env: "production", ManualCommit: &off}, false},
+	} {
+		if got := tc.c.UsesManualCommit(); got != tc.want {
+			t.Errorf("%+v: UsesManualCommit = %v, want %v", tc.c, got, tc.want)
+		}
+	}
+}
