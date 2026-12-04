@@ -72,7 +72,7 @@ func TestDetectErrors(t *testing.T) {
 	if _, err := Detect(projectDir(t, "none", ""), nil); !errors.Is(err, ErrNoEnv) {
 		t.Fatal(err)
 	}
-	if _, err := Detect(projectDir(t, "sq", "DB_CONNECTION=sqlite\n"), nil); err == nil || !strings.Contains(err.Error(), "sqlite") {
+	if _, err := Detect(projectDir(t, "sq", "DB_CONNECTION=sqlsrv\n"), nil); err == nil || !strings.Contains(err.Error(), "sqlsrv") {
 		t.Fatal(err)
 	}
 }
@@ -87,5 +87,21 @@ func TestDetectPostgres(t *testing.T) {
 	c, _ = Detect(projectDir(t, "u", "DATABASE_URL=postgresql://app:pw@127.0.0.1/shop\n"), nil)
 	if !c.IsPostgres() || c.Port != 5432 || c.Database != "shop" {
 		t.Fatalf("%+v", c)
+	}
+}
+
+func TestDetectSQLite(t *testing.T) {
+	dir := projectDir(t, "lara", "DB_CONNECTION=sqlite\n")
+	c, err := Detect(dir, nil)
+	if err != nil || !c.IsSQLite() || c.Path != filepath.Join(dir, "database", "database.sqlite") || c.Password != "none" || c.Validate() != nil {
+		t.Fatalf("default path: %+v %v", c, err)
+	}
+	dir = projectDir(t, "lara2", "DB_CONNECTION=sqlite\nDB_DATABASE=storage/app.db\nDB_HOST=127.0.0.1\n")
+	if c, _ := Detect(dir, nil); c.Path != filepath.Join(dir, "storage", "app.db") || c.Host != "" {
+		t.Errorf("relative path: %+v", c)
+	}
+	dir = projectDir(t, "lara3", "DB_CONNECTION=sqlite\nDB_DATABASE=/srv/app.db\n")
+	if c, _ := Detect(dir, nil); c.Path != "/srv/app.db" {
+		t.Errorf("absolute path: %+v", c)
 	}
 }

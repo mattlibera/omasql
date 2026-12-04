@@ -59,8 +59,8 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "omasql [connection-id | project-dir | mysql:// or postgres:// url]",
-		Short:         "A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal",
+		Use:           "omasql [connection-id | project-dir | sqlite-file | mysql://, postgres:// or sqlite:// url]",
+		Short:         "A lazygit-style MySQL, MariaDB, PostgreSQL and SQLite client for the terminal",
 		Version:       buildVersion(),
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
@@ -72,6 +72,12 @@ func newRootCmd() *cobra.Command {
 				initial = args[0]
 				if config.IsURL(args[0]) {
 					c, err := config.ParseURL(args[0])
+					if err != nil {
+						return err
+					}
+					extra, initial = []config.Connection{c}, c.ID
+				} else if config.IsSQLiteFile(args[0]) {
+					c, err := config.SQLiteFile(args[0])
 					if err != nil {
 						return err
 					}
@@ -278,6 +284,9 @@ func findConnection(ctx context.Context, id string) (config.Connection, error) {
 	}
 	if isDir(id) {
 		return projectConnection(ctx, id)
+	}
+	if config.IsSQLiteFile(id) {
+		return config.SQLiteFile(id)
 	}
 	conns, err := config.LoadConnections(config.ConnectionsPath())
 	if err != nil {

@@ -158,9 +158,19 @@ func ParseURL(raw string) (Connection, error) {
 	if err != nil {
 		return Connection{}, err
 	}
+	if u.Scheme == "sqlite" || u.Scheme == "sqlite3" {
+		p := u.Path
+		if u.Host != "" { // sqlite://relative/path
+			p = u.Host + u.Path
+		}
+		if p == "" {
+			p = u.Opaque
+		}
+		return SQLiteFile(p)
+	}
 	engine := map[string]string{"mysql": MySQL, "mariadb": MySQL, "postgres": Postgres, "postgresql": Postgres}[u.Scheme]
 	if engine == "" {
-		return Connection{}, fmt.Errorf("%q: only mysql://, mariadb:// and postgres:// URLs are supported", u.Scheme)
+		return Connection{}, fmt.Errorf("%q: only mysql://, mariadb://, postgres:// and sqlite:// URLs are supported", u.Scheme)
 	}
 	c := Connection{Engine: engine, Env: "local", Ephemeral: true, Transport: TCP, SSL: "preferred",
 		Host: u.Hostname(), Database: strings.TrimPrefix(u.Path, "/"), Password: "prompt", SavePassword: "keyring"}

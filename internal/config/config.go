@@ -2,8 +2,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,11 +38,13 @@ type DockerOpts struct {
 const (
 	MySQL    = "mysql" // MySQL and MariaDB
 	Postgres = "postgres"
+	SQLite   = "sqlite"
 )
 
 type Connection struct {
 	ID       string `toml:"id"`
-	Engine   string `toml:"engine"` // mysql (default) | postgres
+	Engine   string `toml:"engine"` // mysql (default) | postgres | sqlite
+	Path     string `toml:"path"`   // sqlite: the database file
 	Name     string `toml:"name"`
 	Group    string `toml:"group"`
 	Color    string `toml:"color"`
@@ -94,6 +98,9 @@ func (c Connection) DisplayName() string {
 // IsPostgres reports whether c talks to PostgreSQL.
 func (c Connection) IsPostgres() bool { return c.Engine == Postgres }
 
+// IsSQLite reports whether c is a SQLite database file.
+func (c Connection) IsSQLite() bool { return c.Engine == SQLite }
+
 // DefaultPort is the engine's usual port.
 func (c Connection) DefaultPort() int {
 	if c.IsPostgres() {
@@ -103,6 +110,16 @@ func (c Connection) DefaultPort() int {
 }
 
 func (c *Connection) applyDefaults() {
+	if c.IsSQLite() {
+		c.Path = expandHome(c.Path)
+		if c.Env == "" {
+			c.Env = "local"
+		}
+		if c.Password == "" {
+			c.Password = "none"
+		}
+		return
+	}
 	if c.Engine == "" {
 		c.Engine = MySQL
 	}
@@ -136,8 +153,21 @@ func (c Connection) Validate() error {
 	wrap := func(format string, a ...any) error {
 		return fmt.Errorf("connection %q: %s", c.ID, fmt.Sprintf(format, a...))
 	}
-	if c.Engine != MySQL && c.Engine != Postgres && c.Engine != "" {
-		return wrap("unknown engine %q (want mysql or postgres)", c.Engine)
+	if c.Engine != MySQL && c.Engine != Postgres && c.Engine != SQLite && c.Engine != "" {
+		return wrap("unknown engine %q (want mysql, postgres or sqlite)", c.Engine)
+	}
+	if c.IsSQLite() {
+		switch {
+		case c.Path == "":
+			return wrap("sqlite needs path = \"/path/to/file\"")
+		case c.Transport != "" || c.Host != "" || c.Port != 0 || c.Socket != "" || c.User != "" || c.SSH != nil || c.Docker != nil:
+			return wrap("sqlite connections are files: set path, not transport, host, port, socket, user, ssh or docker")
+		case c.Password != "none":
+			return wrap("sqlite connections have no password (leave password out)")
+		case !validEnv[c.Env]:
+			return wrap("unknown env %q (want local, staging or production)", c.Env)
+		}
+		return nil
 	}
 	switch c.Transport {
 	case TCP, Socket:
@@ -228,6 +258,16 @@ func AppendConnection(path string, c Connection, password string) error {
 	b.WriteString("\n[[connection]]\n")
 	fmt.Fprintf(&b, "id        = %s\n", q(c.ID))
 	fmt.Fprintf(&b, "name      = %s\n", q(c.DisplayName()))
+	if c.IsSQLite() {
+		fmt.Fprintf(&b, "engine    = %s\npath      = %s\n", q(c.Engine), q(c.Path))
+		if c.Group != "" {
+			fmt.Fprintf(&b, "group     = %s\n", q(c.Group))
+		}
+		if c.Env != "" && c.Env != "local" {
+			fmt.Fprintf(&b, "env       = %s\n", q(c.Env))
+		}
+		return appendBlock(path, b.String())
+	}
 	if c.IsPostgres() {
 		fmt.Fprintf(&b, "engine    = %s\n", q(c.Engine))
 	}
@@ -260,6 +300,10 @@ func AppendConnection(path string, c Connection, password string) error {
 	if c.SSH != nil {
 		fmt.Fprintf(&b, "[connection.ssh]\nhost = %s\n", q(c.SSH.Host))
 	}
+	return appendBlock(path, b.String())
+}
+
+func appendBlock(path, block string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -268,8 +312,56 @@ func AppendConnection(path string, c Connection, password string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = f.WriteString(b.String())
+	_, err = f.WriteString(block)
 	return err
+}
+
+func expandHome(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+		}
+	}
+	return p
+}
+
+var sqliteMagic = []byte("SQLite format 3\x00")
+
+// IsSQLiteFile reports whether p is an existing SQLite database file: it
+// starts with SQLite's header, or is empty and named like one (a database
+// created with touch, as Laravel suggests).
+func IsSQLiteFile(p string) bool {
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if fi.Size() == 0 {
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".sqlite", ".sqlite3", ".db", ".db3":
+			return true
+		}
+		return false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, len(sqliteMagic))
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return bytes.Equal(head, sqliteMagic)
+}
+
+// SQLiteFile is an unsaved connection for a database file.
+func SQLiteFile(p string) (Connection, error) {
+	abs, err := filepath.Abs(expandHome(p))
+	if err != nil {
+		return Connection{}, err
+	}
+	return Connection{ID: "file:" + abs, Name: filepath.Base(abs), Engine: SQLite, Path: abs,
+		Env: "local", Password: "none", Ephemeral: true}, nil
 }
 
 func Find(conns []Connection, id string) (Connection, bool) {

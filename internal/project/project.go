@@ -129,6 +129,20 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 	}
 	c.Port, _ = strconv.Atoi(env["DB_PORT"])
 
+	if env["DB_CONNECTION"] == "sqlite" || strings.HasPrefix(firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]), "sqlite:") {
+		// Laravel's default: database/database.sqlite in the project.
+		p := firstNonEmpty(env["DB_DATABASE"], filepath.Join("database", "database.sqlite"))
+		if u := firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]); strings.HasPrefix(u, "sqlite:") {
+			if pu, err := config.ParseURL(u); err == nil {
+				p = pu.Path
+			}
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(abs, p)
+		}
+		return config.Connection{ID: c.ID, Name: c.Name, Group: c.Group, Env: "local", Engine: config.SQLite,
+			Path: p, Password: "none", Ephemeral: true}, nil
+	}
 	if raw := firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]); raw != "" {
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -139,7 +153,7 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 		case "postgres", "postgresql", "pgsql":
 			c.Engine = config.Postgres
 		default:
-			return c, fmt.Errorf("DB_URL uses %q; omasql supports MySQL, MariaDB and PostgreSQL", u.Scheme)
+			return c, fmt.Errorf("DB_URL uses %q; omasql supports MySQL, MariaDB, PostgreSQL and SQLite", u.Scheme)
 		}
 		c.Host = u.Hostname()
 		if p, _ := strconv.Atoi(u.Port()); p != 0 {
@@ -160,7 +174,7 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 		case "pgsql", "postgres", "postgresql":
 			c.Engine = config.Postgres
 		default:
-			return c, fmt.Errorf("DB_CONNECTION is %q; omasql supports MySQL, MariaDB and PostgreSQL", conn)
+			return c, fmt.Errorf("DB_CONNECTION is %q; omasql supports MySQL, MariaDB, PostgreSQL and SQLite", conn)
 		}
 	}
 	if c.Port == 0 {
