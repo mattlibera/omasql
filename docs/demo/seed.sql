@@ -1,0 +1,243 @@
+PRAGMA foreign_keys = ON;
+CREATE TABLE customers (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  country TEXT NOT NULL,
+  created_at DATETIME NOT NULL
+);
+CREATE TABLE products (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  price NUMERIC NOT NULL,
+  stock INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE orders (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  status TEXT NOT NULL,
+  total NUMERIC NOT NULL,
+  placed_at DATETIME NOT NULL
+);
+CREATE INDEX orders_customer ON orders(customer_id);
+CREATE TABLE order_items (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  quantity INTEGER NOT NULL,
+  unit_price NUMERIC NOT NULL
+);
+INSERT INTO customers VALUES (1, 'Ada Lovelace', 'ada.lovelace@example.com', 'CA', '2026-03-13 18:03:00');
+INSERT INTO customers VALUES (2, 'Grace Hopper', 'grace.hopper@example.com', 'US', '2026-09-04 13:37:00');
+INSERT INTO customers VALUES (3, 'Linus Torvalds', 'linus.torvalds@example.com', 'NZ', '2026-09-07 08:05:00');
+INSERT INTO customers VALUES (4, 'Margaret Hamilton', 'margaret.hamilton@example.com', 'AU', '2026-07-03 11:05:00');
+INSERT INTO customers VALUES (5, 'Ken Thompson', 'ken.thompson@example.com', 'SE', '2026-07-02 17:07:00');
+INSERT INTO customers VALUES (6, 'Barbara Liskov', 'barbara.liskov@example.com', 'DE', '2026-10-02 17:37:00');
+INSERT INTO customers VALUES (7, 'Dennis Ritchie', 'dennis.ritchie@example.com', 'AU', '2026-01-08 08:35:00');
+INSERT INTO customers VALUES (8, 'Frances Allen', 'frances.allen@example.com', 'UK', '2026-05-14 10:34:00');
+INSERT INTO customers VALUES (9, 'Alan Turing', 'alan.turing@example.com', 'US', '2026-10-10 16:52:00');
+INSERT INTO customers VALUES (10, 'Radia Perlman', 'radia.perlman@example.com', 'UK', '2026-02-19 17:40:00');
+INSERT INTO customers VALUES (11, 'Edsger Dijkstra', 'edsger.dijkstra@example.com', 'DE', '2026-06-04 16:45:00');
+INSERT INTO customers VALUES (12, 'Hedy Lamarr', 'hedy.lamarr@example.com', 'US', '2026-10-02 17:13:00');
+INSERT INTO customers VALUES (13, 'Donald Knuth', 'donald.knuth@example.com', 'NL', '2026-09-14 20:20:00');
+INSERT INTO customers VALUES (14, 'Joan Clarke', 'joan.clarke@example.com', 'NL', '2026-10-15 13:19:00');
+INSERT INTO customers VALUES (15, 'Tim Berners-Lee', 'tim.bernerslee@example.com', 'DE', '2026-03-23 20:15:00');
+INSERT INTO customers VALUES (16, 'Sophie Wilson', 'sophie.wilson@example.com', 'US', '2026-10-10 16:31:00');
+INSERT INTO customers VALUES (17, 'Guido van Rossum', 'guido.vanrossum@example.com', 'CA', '2026-08-10 17:04:00');
+INSERT INTO customers VALUES (18, 'Anita Borg', 'anita.borg@example.com', 'US', '2026-09-14 10:48:00');
+INSERT INTO customers VALUES (19, 'Bjarne Stroustrup', 'bjarne.stroustrup@example.com', 'CA', '2026-03-16 14:02:00');
+INSERT INTO customers VALUES (20, 'Karen Jones', 'karen.jones@example.com', 'US', '2026-09-19 20:56:00');
+INSERT INTO customers VALUES (21, 'Niklaus Wirth', 'niklaus.wirth@example.com', 'CA', '2026-06-23 13:38:00');
+INSERT INTO customers VALUES (22, 'Mary Shaw', 'mary.shaw@example.com', 'NL', '2026-10-26 15:04:00');
+INSERT INTO customers VALUES (23, 'John McCarthy', 'john.mccarthy@example.com', 'US', '2026-05-16 19:42:00');
+INSERT INTO customers VALUES (24, 'Shafi Goldwasser', 'shafi.goldwasser@example.com', 'US', '2026-01-24 19:19:00');
+INSERT INTO products VALUES (1, 'Mechanical keyboard', 149.00, 73);
+INSERT INTO products VALUES (2, 'Trackball', 89.50, 57);
+INSERT INTO products VALUES (3, 'USB-C dock', 219.99, 36);
+INSERT INTO products VALUES (4, '27" monitor', 399.00, 49);
+INSERT INTO products VALUES (5, 'Desk mat', 24.00, 44);
+INSERT INTO products VALUES (6, 'Laptop stand', 59.90, 2);
+INSERT INTO products VALUES (7, 'Noise-cancelling headphones', 279.00, 59);
+INSERT INTO products VALUES (8, 'Webcam', 99.00, 45);
+INSERT INTO products VALUES (9, 'Monitor arm', 129.00, 21);
+INSERT INTO products VALUES (10, 'Cable kit', 19.95, 78);
+INSERT INTO products VALUES (11, 'Ergonomic chair', 549.00, 14);
+INSERT INTO products VALUES (12, 'Standing desk', 699.00, 63);
+INSERT INTO orders VALUES (1001, 2, 'shipped', 1457.97, '2026-11-13 22:55:00');
+INSERT INTO order_items VALUES (1, 1001, 3, 3, 219.99);
+INSERT INTO order_items VALUES (2, 1001, 4, 2, 399.00);
+INSERT INTO orders VALUES (1002, 16, 'paid', 198.00, '2026-11-18 12:56:00');
+INSERT INTO order_items VALUES (3, 1002, 8, 2, 99.00);
+INSERT INTO orders VALUES (1003, 5, 'delivered', 1728.00, '2026-11-08 10:05:00');
+INSERT INTO order_items VALUES (4, 1003, 5, 3, 24.00);
+INSERT INTO order_items VALUES (5, 1003, 7, 2, 279.00);
+INSERT INTO order_items VALUES (6, 1003, 11, 2, 549.00);
+INSERT INTO orders VALUES (1004, 6, 'paid', 549.00, '2026-11-01 15:53:00');
+INSERT INTO order_items VALUES (7, 1004, 11, 1, 549.00);
+INSERT INTO orders VALUES (1005, 19, 'paid', 463.98, '2026-11-18 13:39:00');
+INSERT INTO order_items VALUES (8, 1005, 5, 1, 24.00);
+INSERT INTO order_items VALUES (9, 1005, 3, 2, 219.99);
+INSERT INTO orders VALUES (1006, 19, 'shipped', 2097.00, '2026-11-20 18:43:00');
+INSERT INTO order_items VALUES (10, 1006, 12, 3, 699.00);
+INSERT INTO orders VALUES (1007, 24, 'pending', 2205.00, '2026-11-13 14:06:00');
+INSERT INTO order_items VALUES (11, 1007, 11, 3, 549.00);
+INSERT INTO order_items VALUES (12, 1007, 7, 2, 279.00);
+INSERT INTO orders VALUES (1008, 16, 'delivered', 399.00, '2026-11-07 15:10:00');
+INSERT INTO order_items VALUES (13, 1008, 4, 1, 399.00);
+INSERT INTO orders VALUES (1009, 4, 'shipped', 1255.97, '2026-11-04 13:39:00');
+INSERT INTO order_items VALUES (14, 1009, 1, 1, 149.00);
+INSERT INTO order_items VALUES (15, 1009, 1, 3, 149.00);
+INSERT INTO order_items VALUES (16, 1009, 3, 3, 219.99);
+INSERT INTO orders VALUES (1010, 1, 'paid', 39.90, '2026-11-05 18:16:00');
+INSERT INTO order_items VALUES (17, 1010, 10, 2, 19.95);
+INSERT INTO orders VALUES (1011, 12, 'shipped', 287.50, '2026-11-16 15:19:00');
+INSERT INTO order_items VALUES (18, 1011, 2, 1, 89.50);
+INSERT INTO order_items VALUES (19, 1011, 8, 2, 99.00);
+INSERT INTO orders VALUES (1012, 3, 'paid', 1398.00, '2026-11-24 12:30:00');
+INSERT INTO order_items VALUES (20, 1012, 12, 2, 699.00);
+INSERT INTO orders VALUES (1013, 23, 'paid', 1066.97, '2026-11-18 22:01:00');
+INSERT INTO order_items VALUES (21, 1013, 1, 1, 149.00);
+INSERT INTO order_items VALUES (22, 1013, 9, 2, 129.00);
+INSERT INTO order_items VALUES (23, 1013, 3, 3, 219.99);
+INSERT INTO orders VALUES (1014, 17, 'shipped', 400.40, '2026-11-12 20:14:00');
+INSERT INTO order_items VALUES (24, 1014, 2, 3, 89.50);
+INSERT INTO order_items VALUES (25, 1014, 5, 3, 24.00);
+INSERT INTO order_items VALUES (26, 1014, 6, 1, 59.90);
+INSERT INTO orders VALUES (1015, 18, 'refunded', 1775.70, '2026-11-27 14:47:00');
+INSERT INTO order_items VALUES (27, 1015, 6, 3, 59.90);
+INSERT INTO order_items VALUES (28, 1015, 4, 3, 399.00);
+INSERT INTO order_items VALUES (29, 1015, 4, 1, 399.00);
+INSERT INTO orders VALUES (1016, 8, 'shipped', 1195.00, '2026-11-16 12:12:00');
+INSERT INTO order_items VALUES (30, 1016, 8, 2, 99.00);
+INSERT INTO order_items VALUES (31, 1016, 12, 1, 699.00);
+INSERT INTO order_items VALUES (32, 1016, 1, 2, 149.00);
+INSERT INTO orders VALUES (1017, 23, 'shipped', 1457.90, '2026-11-08 09:14:00');
+INSERT INTO order_items VALUES (33, 1017, 12, 2, 699.00);
+INSERT INTO order_items VALUES (34, 1017, 6, 1, 59.90);
+INSERT INTO orders VALUES (1018, 16, 'shipped', 857.85, '2026-11-27 08:30:00');
+INSERT INTO order_items VALUES (35, 1018, 4, 2, 399.00);
+INSERT INTO order_items VALUES (36, 1018, 10, 3, 19.95);
+INSERT INTO orders VALUES (1019, 21, 'shipped', 1146.50, '2026-11-16 22:11:00');
+INSERT INTO order_items VALUES (37, 1019, 2, 3, 89.50);
+INSERT INTO order_items VALUES (38, 1019, 2, 2, 89.50);
+INSERT INTO order_items VALUES (39, 1019, 12, 1, 699.00);
+INSERT INTO orders VALUES (1020, 14, 'shipped', 1398.00, '2026-11-15 14:47:00');
+INSERT INTO order_items VALUES (40, 1020, 12, 2, 699.00);
+INSERT INTO orders VALUES (1021, 3, 'paid', 219.99, '2026-11-05 17:57:00');
+INSERT INTO order_items VALUES (41, 1021, 3, 1, 219.99);
+INSERT INTO orders VALUES (1022, 15, 'paid', 1797.87, '2026-11-18 10:01:00');
+INSERT INTO order_items VALUES (42, 1022, 10, 2, 19.95);
+INSERT INTO order_items VALUES (43, 1022, 11, 2, 549.00);
+INSERT INTO order_items VALUES (44, 1022, 3, 3, 219.99);
+INSERT INTO orders VALUES (1023, 1, 'paid', 1377.00, '2026-11-09 11:18:00');
+INSERT INTO order_items VALUES (45, 1023, 12, 1, 699.00);
+INSERT INTO order_items VALUES (46, 1023, 7, 1, 279.00);
+INSERT INTO order_items VALUES (47, 1023, 4, 1, 399.00);
+INSERT INTO orders VALUES (1024, 17, 'shipped', 597.79, '2026-11-30 19:22:00');
+INSERT INTO order_items VALUES (48, 1024, 6, 2, 59.90);
+INSERT INTO order_items VALUES (49, 1024, 9, 2, 129.00);
+INSERT INTO order_items VALUES (50, 1024, 3, 1, 219.99);
+INSERT INTO orders VALUES (1025, 15, 'refunded', 258.00, '2026-11-17 16:01:00');
+INSERT INTO order_items VALUES (51, 1025, 9, 1, 129.00);
+INSERT INTO order_items VALUES (52, 1025, 9, 1, 129.00);
+INSERT INTO orders VALUES (1026, 15, 'paid', 665.99, '2026-11-24 09:35:00');
+INSERT INTO order_items VALUES (53, 1026, 1, 1, 149.00);
+INSERT INTO order_items VALUES (54, 1026, 3, 1, 219.99);
+INSERT INTO order_items VALUES (55, 1026, 8, 3, 99.00);
+INSERT INTO orders VALUES (1027, 2, 'shipped', 913.50, '2026-11-02 11:12:00');
+INSERT INTO order_items VALUES (56, 1027, 9, 3, 129.00);
+INSERT INTO order_items VALUES (57, 1027, 9, 2, 129.00);
+INSERT INTO order_items VALUES (58, 1027, 2, 3, 89.50);
+INSERT INTO orders VALUES (1028, 9, 'pending', 258.00, '2026-11-18 08:48:00');
+INSERT INTO order_items VALUES (59, 1028, 9, 2, 129.00);
+INSERT INTO orders VALUES (1029, 3, 'delivered', 119.70, '2026-11-07 19:17:00');
+INSERT INTO order_items VALUES (60, 1029, 10, 3, 19.95);
+INSERT INTO order_items VALUES (61, 1029, 10, 3, 19.95);
+INSERT INTO orders VALUES (1030, 15, 'refunded', 1752.00, '2026-11-30 16:57:00');
+INSERT INTO order_items VALUES (62, 1030, 8, 3, 99.00);
+INSERT INTO order_items VALUES (63, 1030, 4, 3, 399.00);
+INSERT INTO order_items VALUES (64, 1030, 9, 2, 129.00);
+INSERT INTO orders VALUES (1031, 7, 'delivered', 279.00, '2026-11-13 15:20:00');
+INSERT INTO order_items VALUES (65, 1031, 7, 1, 279.00);
+INSERT INTO orders VALUES (1032, 3, 'shipped', 1187.50, '2026-11-26 09:57:00');
+INSERT INTO order_items VALUES (66, 1032, 2, 1, 89.50);
+INSERT INTO order_items VALUES (67, 1032, 11, 2, 549.00);
+INSERT INTO orders VALUES (1033, 5, 'shipped', 24.00, '2026-11-15 11:47:00');
+INSERT INTO order_items VALUES (68, 1033, 5, 1, 24.00);
+INSERT INTO orders VALUES (1034, 4, 'delivered', 1058.97, '2026-11-23 14:32:00');
+INSERT INTO order_items VALUES (69, 1034, 3, 3, 219.99);
+INSERT INTO order_items VALUES (70, 1034, 4, 1, 399.00);
+INSERT INTO orders VALUES (1035, 13, 'shipped', 857.90, '2026-11-24 13:01:00');
+INSERT INTO order_items VALUES (71, 1035, 4, 2, 399.00);
+INSERT INTO order_items VALUES (72, 1035, 6, 1, 59.90);
+INSERT INTO orders VALUES (1036, 11, 'refunded', 595.00, '2026-11-11 16:39:00');
+INSERT INTO order_items VALUES (73, 1036, 8, 3, 99.00);
+INSERT INTO order_items VALUES (74, 1036, 1, 2, 149.00);
+INSERT INTO orders VALUES (1037, 10, 'refunded', 89.50, '2026-11-29 09:05:00');
+INSERT INTO order_items VALUES (75, 1037, 2, 1, 89.50);
+INSERT INTO orders VALUES (1038, 9, 'shipped', 439.98, '2026-11-25 10:52:00');
+INSERT INTO order_items VALUES (76, 1038, 3, 2, 219.99);
+INSERT INTO orders VALUES (1039, 14, 'shipped', 1046.97, '2026-11-16 19:20:00');
+INSERT INTO order_items VALUES (77, 1039, 3, 3, 219.99);
+INSERT INTO order_items VALUES (78, 1039, 9, 3, 129.00);
+INSERT INTO orders VALUES (1040, 3, 'shipped', 699.00, '2026-11-14 22:04:00');
+INSERT INTO order_items VALUES (79, 1040, 12, 1, 699.00);
+INSERT INTO orders VALUES (1041, 9, 'pending', 846.50, '2026-11-09 21:07:00');
+INSERT INTO order_items VALUES (80, 1041, 2, 2, 89.50);
+INSERT INTO order_items VALUES (81, 1041, 2, 3, 89.50);
+INSERT INTO order_items VALUES (82, 1041, 4, 1, 399.00);
+INSERT INTO orders VALUES (1042, 15, 'pending', 330.00, '2026-11-05 08:33:00');
+INSERT INTO order_items VALUES (83, 1042, 9, 2, 129.00);
+INSERT INTO order_items VALUES (84, 1042, 5, 3, 24.00);
+INSERT INTO orders VALUES (1043, 23, 'shipped', 439.98, '2026-11-02 10:12:00');
+INSERT INTO order_items VALUES (85, 1043, 3, 2, 219.99);
+INSERT INTO orders VALUES (1044, 10, 'shipped', 1644.00, '2026-11-09 13:51:00');
+INSERT INTO order_items VALUES (86, 1044, 4, 2, 399.00);
+INSERT INTO order_items VALUES (87, 1044, 8, 3, 99.00);
+INSERT INTO order_items VALUES (88, 1044, 11, 1, 549.00);
+INSERT INTO orders VALUES (1045, 1, 'shipped', 149.00, '2026-11-24 16:35:00');
+INSERT INTO order_items VALUES (89, 1045, 1, 1, 149.00);
+INSERT INTO orders VALUES (1046, 7, 'refunded', 1066.50, '2026-11-27 18:27:00');
+INSERT INTO order_items VALUES (90, 1046, 4, 2, 399.00);
+INSERT INTO order_items VALUES (91, 1046, 2, 3, 89.50);
+INSERT INTO orders VALUES (1047, 22, 'delivered', 1308.00, '2026-11-11 11:53:00');
+INSERT INTO order_items VALUES (92, 1047, 7, 3, 279.00);
+INSERT INTO order_items VALUES (93, 1047, 5, 3, 24.00);
+INSERT INTO order_items VALUES (94, 1047, 4, 1, 399.00);
+INSERT INTO orders VALUES (1048, 23, 'paid', 279.89, '2026-11-03 18:47:00');
+INSERT INTO order_items VALUES (95, 1048, 6, 1, 59.90);
+INSERT INTO order_items VALUES (96, 1048, 3, 1, 219.99);
+INSERT INTO orders VALUES (1049, 9, 'delivered', 149.00, '2026-11-22 21:24:00');
+INSERT INTO order_items VALUES (97, 1049, 1, 1, 149.00);
+INSERT INTO orders VALUES (1050, 17, 'shipped', 1320.00, '2026-11-06 12:28:00');
+INSERT INTO order_items VALUES (98, 1050, 4, 3, 399.00);
+INSERT INTO order_items VALUES (99, 1050, 5, 1, 24.00);
+INSERT INTO order_items VALUES (100, 1050, 8, 1, 99.00);
+INSERT INTO orders VALUES (1051, 1, 'shipped', 239.60, '2026-11-02 22:19:00');
+INSERT INTO order_items VALUES (101, 1051, 6, 3, 59.90);
+INSERT INTO order_items VALUES (102, 1051, 6, 1, 59.90);
+INSERT INTO orders VALUES (1052, 7, 'shipped', 298.00, '2026-11-13 09:30:00');
+INSERT INTO order_items VALUES (103, 1052, 1, 2, 149.00);
+INSERT INTO orders VALUES (1053, 9, 'refunded', 707.00, '2026-11-27 09:09:00');
+INSERT INTO order_items VALUES (104, 1053, 4, 1, 399.00);
+INSERT INTO order_items VALUES (105, 1053, 9, 1, 129.00);
+INSERT INTO order_items VALUES (106, 1053, 2, 2, 89.50);
+INSERT INTO orders VALUES (1054, 13, 'pending', 370.00, '2026-11-08 09:37:00');
+INSERT INTO order_items VALUES (107, 1054, 1, 2, 149.00);
+INSERT INTO order_items VALUES (108, 1054, 5, 3, 24.00);
+INSERT INTO orders VALUES (1055, 17, 'paid', 4053.00, '2026-11-05 12:46:00');
+INSERT INTO order_items VALUES (109, 1055, 12, 3, 699.00);
+INSERT INTO order_items VALUES (110, 1055, 7, 2, 279.00);
+INSERT INTO order_items VALUES (111, 1055, 12, 2, 699.00);
+INSERT INTO orders VALUES (1056, 20, 'paid', 2097.00, '2026-11-21 14:46:00');
+INSERT INTO order_items VALUES (112, 1056, 12, 3, 699.00);
+INSERT INTO orders VALUES (1057, 23, 'refunded', 387.00, '2026-11-19 21:52:00');
+INSERT INTO order_items VALUES (113, 1057, 9, 3, 129.00);
+INSERT INTO orders VALUES (1058, 1, 'shipped', 149.00, '2026-11-05 18:23:00');
+INSERT INTO order_items VALUES (114, 1058, 1, 1, 149.00);
+INSERT INTO orders VALUES (1059, 4, 'delivered', 678.00, '2026-11-21 16:43:00');
+INSERT INTO order_items VALUES (115, 1059, 9, 1, 129.00);
+INSERT INTO order_items VALUES (116, 1059, 11, 1, 549.00);
+INSERT INTO orders VALUES (1060, 8, 'delivered', 566.50, '2026-11-30 16:57:00');
+INSERT INTO order_items VALUES (117, 1060, 1, 2, 149.00);
+INSERT INTO order_items VALUES (118, 1060, 2, 3, 89.50);

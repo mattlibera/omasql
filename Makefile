@@ -1,10 +1,15 @@
-.PHONY: build test test-integration testdb-up testdb-down install uninstall package
+.PHONY: build demo test test-integration testdb-up testdb-down install uninstall package
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 PREFIX  ?= $(HOME)/.local
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/omasql ./cmd/omasql
+
+# Records docs/demo.gif (needs vhs and ttyd; see docs/demo/demo.tape).
+demo: build
+	docs/demo/setup.sh /tmp/omasql-demo
+	PATH=$(CURDIR)/bin:$$PATH vhs docs/demo/demo.tape
 
 test:
 	go test ./cmd/... ./internal/...
