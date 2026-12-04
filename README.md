@@ -56,7 +56,7 @@ compose_project = "shop"
 service         = "mysql"
 ```
 
-`env = "production"` makes a connection read-only (enforced by the server) unless you set `readonly = false`.
+`env = "production"` makes a connection read-only (enforced by the server) unless you set `readonly = false`. On staging and production the query editor also starts in manual commit (see [Transactions](#transactions)); `manual_commit = false` turns that off, `manual_commit = true` turns it on for a local connection.
 
 ### PostgreSQL
 
@@ -94,6 +94,16 @@ The basics. `?` shows everything for the panel you're in, and every key can be r
 | `gd` / `gr` / `ctrl+o` | follow a foreign key to the row it references / open the rows that reference this one / jump back (across databases and schemas too) |
 | `i` `o` `dd` … `c` | edit, add, delete rows; review and commit |
 | `n` | new query (vim editor; `enter` runs the statement under the cursor) |
+| `ctrl+t` / `c` `D` in query results | manual commit on/off / commit or roll back the editor's transaction |
+
+## Transactions
+
+With manual commit on, the first statement in the query editor that writes (or `:`) opens a transaction instead of committing. A `TX 2 writes · 1:05` badge stays in the header from every tab. In the query results, `c` shows what the transaction wrote and commits it (on staging and production you type the database name), and `D` rolls it back. `BEGIN`, `COMMIT` and `ROLLBACK` typed yourself work too, with or without manual commit, and keep the badge in sync.
+
+- Inside a transaction, statements that would otherwise need the database name typed (`DELETE` without `WHERE`, and on Postgres `DROP` and `ALTER`) only ask y/n, since you can still roll them back. MySQL DDL commits on its own, so it still asks for the name, and warns that it will commit your open transaction first.
+- Postgres statements that can't run in a transaction (`VACUUM`, `CREATE INDEX CONCURRENTLY`, …) are refused while one is open.
+- Quitting, switching connection or pressing `W` with a transaction open asks whether to commit or roll back first.
+- If the server drops the connection (a timeout, a restarted container), the badge clears within 15 seconds and says the transaction was lost. omasql doesn't keep idle transactions alive.
 
 ## Mouse
 
