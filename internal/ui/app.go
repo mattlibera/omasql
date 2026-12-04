@@ -130,8 +130,9 @@ type Model struct {
 	flash        string // one-shot footer message, cleared on the next key
 	editTarget   cellTarget
 	commitStmts  []db.Statement
-	commitResult bool // commitStmts are query-result edits
-	commitJoins  bool // …that join the editor's transaction
+	commitCancel context.CancelFunc // set while a commit runs: ctrl+c stops it
+	commitResult bool               // commitStmts are query-result edits
+	commitJoins  bool               // …that join the editor's transaction
 	committing   bool
 	menuTitle    string
 	menuItems    []menuItem
@@ -915,6 +916,11 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.flash = ""
 	if key == "ctrl+c" && m.q.running && m.q.cancel != nil {
 		m.q.cancel()
+		return m, nil
+	}
+	if key == "ctrl+c" && m.commitCancel != nil {
+		m.commitCancel()
+		m.flash = m.st.Muted.Render("cancelling the commit…")
 		return m, nil
 	}
 	if key == "ctrl+c" && m.exCancel != nil {

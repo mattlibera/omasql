@@ -21,7 +21,7 @@ type readOnlyMsg struct {
 func (m Model) busy() string {
 	switch {
 	case m.committing:
-		return "a commit is running"
+		return "a commit is running (ctrl+c cancels it)"
 	case m.switchingRO:
 		return "switching read-only"
 	case m.exCancel != nil:

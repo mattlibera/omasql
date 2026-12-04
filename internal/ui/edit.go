@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -54,7 +55,7 @@ func (m Model) editBlocked() string {
 	g := m.activeGrid()
 	switch {
 	case m.committing:
-		return "a commit is running"
+		return "a commit is running (ctrl+c cancels it)"
 	case m.switchingRO:
 		return "switching read-only"
 	case m.mainTab == mainQuery:
@@ -245,8 +246,9 @@ func (m Model) applyCommit() (Model, tea.Cmd) {
 	stmts, sess, seq := m.commitStmts, m.sess, m.grid.seq
 	m.commitStmts = nil
 	m.committing = true
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	m.commitCancel = cancel
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		err := sess.ApplyChanges(ctx, stmts)
 		return commitDoneMsg{seq: seq, n: len(stmts), err: err}
@@ -254,7 +256,10 @@ func (m Model) applyCommit() (Model, tea.Cmd) {
 }
 
 func (m Model) onCommitDone(msg commitDoneMsg) (Model, tea.Cmd) {
-	m.committing = false
+	m.committing, m.commitCancel = false, nil
+	if errors.Is(msg.err, context.Canceled) {
+		return m.flashErr("commit cancelled — nothing was saved; your staged changes are still there"), nil
+	}
 	if msg.err != nil {
 		return m.showError(fmt.Errorf("%w\n\nYour staged changes are still there.", msg.err)), nil
 	}

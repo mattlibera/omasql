@@ -156,7 +156,10 @@ func (f *fakeSession) Kill(_ context.Context, id int64, conn bool) error {
 	return nil
 }
 
-func (f *fakeSession) ApplyChanges(_ context.Context, stmts []db.Statement) error {
+func (f *fakeSession) ApplyChanges(ctx context.Context, stmts []db.Statement) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.applied = append(f.applied, stmts...)
 	return nil
 }

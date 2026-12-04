@@ -9,6 +9,19 @@ func TestEffect(t *testing.T) {
 		want TxEffect
 	}{
 		{MySQL, "SELECT 1", EffRead},
+		{MySQL, "START REPLICA", EffImplicitCommit},
+		{MySQL, "START SLAVE", EffImplicitCommit},
+		{MySQL, "STOP REPLICA", EffImplicitCommit},
+		{MySQL, "ANALYZE LOCAL TABLE t", EffImplicitCommit},
+		{MySQL, "ANALYZE NO_WRITE_TO_BINLOG TABLE t", EffImplicitCommit},
+		{MySQL, "SET STATEMENT max_statement_time=1 FOR UPDATE t SET a = 1", EffWrite},
+		{MySQL, "SET STATEMENT max_statement_time=1 FOR SELECT 1", EffRead},
+		{MySQL, "SET autocommit = 'OFF'", EffBegin},
+		{MySQL, "SET @@session.autocommit = 0", EffBegin},
+		{MySQL, "SET names utf8mb4, autocommit = 0", EffBegin},
+		{MySQL, "SET autocommit = 'ON'", EffImplicitCommit},
+		{MySQL, "SET GLOBAL autocommit = 0", EffSession},
+		{MySQL, "SET @x = 1, @autocommit = 0", EffSession},
 		{MySQL, "SET @x=1", EffSession},
 		{MySQL, "SET NAMES utf8mb4", EffSession},
 		{MySQL, "USE a", EffSession},
@@ -74,5 +87,23 @@ func TestTxPlan(t *testing.T) {
 		if c != tc.commits || n != tc.noTx {
 			t.Errorf("TxPlan(%q, open=%v, manual=%v) = %d, %d; want %d, %d", tc.stmts, tc.open, tc.manual, c, n, tc.commits, tc.noTx)
 		}
+	}
+}
+
+// Under SET autocommit = 0 a deadlock ends the transaction and the next
+// one starts at once; the deadlock notice must survive the restart.
+func TestTxRestartKeepsLost(t *testing.T) {
+	s := &Session{}
+	s.txSet(true, false, "")
+	s.autocommitOff = true
+	s.txRestart("deadlock")
+	if st := s.Tx(); !st.Open || st.Lost != "deadlock" || len(st.Writes) != 0 {
+		t.Errorf("%+v", st)
+	}
+	s.autocommitOff = false
+	s.txSet(true, false, "")
+	s.txRestart("gone")
+	if st := s.Tx(); st.Open || st.Lost != "gone" {
+		t.Errorf("without autocommit=0: %+v", st)
 	}
 }

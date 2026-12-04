@@ -278,7 +278,7 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 		var me *mysql.MySQLError
 		if errors.As(cause, &me) && me.Number == 1213 {
 			if join {
-				s.txSet(false, false, "deadlock — the server rolled the transaction back")
+				s.txRestart("deadlock — the server rolled the transaction back")
 			}
 			return cause
 		}
@@ -328,7 +328,10 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 		res, err := c.ExecContext(execCtx, st.SQL, st.Args...)
 		s.log.add(st.Display, time.Since(t0), err)
 		if err != nil {
-			if ctx.Err() != nil {
+			switch {
+			case errors.Is(ctx.Err(), context.Canceled):
+				err = ErrCancelled
+			case ctx.Err() != nil:
 				err = fmt.Errorf("timed out (waiting for a lock?): %w", err)
 			}
 			return undo(fmt.Errorf("%s: %w", strings.TrimSuffix(st.Display, ";"), err))

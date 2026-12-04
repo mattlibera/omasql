@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,36 @@ var mysqlImplicit = map[string]bool{"CREATE": true, "ALTER": true, "DROP": true,
 	"GRANT": true, "REVOKE": true, "LOCK": true, "ANALYZE": true, "OPTIMIZE": true, "REPAIR": true, "CHECK": true,
 	"FLUSH": true, "LOAD": true, "CACHE": true, "RESET": true, "INSTALL": true, "UNINSTALL": true}
 
+var (
+	forKeyword = regexp.MustCompile(`(?i)\bFOR\b`)
+	// autocommit = value in a MySQL SET, with whatever came before the name
+	// (@@session., @, GLOBAL …).
+	autocommitSet = regexp.MustCompile(`(?i)([@\w.]*?)\s*\bautocommit\s*:?=\s*['"]?([@\w]+)`)
+)
+
+// mysqlAutocommit reads SET … autocommit = v anywhere in a SET's
+// assignments. ok is false when the session's autocommit isn't set (a
+// user variable, GLOBAL).
+func mysqlAutocommit(stmt string) (TxEffect, bool) {
+	m := autocommitSet.FindStringSubmatch(stmt)
+	if m == nil {
+		return 0, false
+	}
+	prefix := strings.ToUpper(m[1])
+	before := strings.ToUpper(strings.TrimSpace(stmt[:strings.Index(stmt, m[0])+len(m[1])]))
+	switch {
+	case prefix == "@": // a user variable named autocommit
+		return 0, false
+	case strings.Contains(prefix, "GLOBAL") || strings.HasSuffix(before, "GLOBAL"):
+		return 0, false
+	}
+	switch strings.ToUpper(m[2]) {
+	case "0", "OFF", "FALSE":
+		return EffBegin, true
+	}
+	return EffImplicitCommit, true // 1, ON, DEFAULT, a variable: assume on
+}
+
 // Effect classifies stmt's effect on a transaction for dialect d.
 func Effect(d Dialect, stmt string) TxEffect {
 	w := words(stmt)
@@ -54,8 +85,21 @@ func Effect(d Dialect, stmt string) TxEffect {
 		}
 		return false
 	}
+	if d == MySQL && at(0, "SET") && at(1, "STATEMENT") {
+		// MariaDB SET STATEMENT var=… FOR <statement>: the statement decides.
+		if loc := forKeyword.FindStringIndex(stmt); loc != nil {
+			return Effect(d, stmt[loc[1]:])
+		}
+	}
 	switch w[0] {
-	case "BEGIN", "START":
+	case "START", "STOP":
+		if d == MySQL && (at(1, "REPLICA") || at(1, "SLAVE") || at(1, "GROUP_REPLICATION")) {
+			return EffImplicitCommit
+		}
+		if w[0] == "START" {
+			return EffBegin
+		}
+	case "BEGIN":
 		return EffBegin
 	case "COMMIT", "END", "ABORT":
 		if !pg && w[0] != "COMMIT" {
@@ -74,11 +118,10 @@ func Effect(d Dialect, stmt string) TxEffect {
 		if at(i, "SESSION") || at(i, "LOCAL") || at(i, "GLOBAL") {
 			i++
 		}
-		if !pg && at(i, "AUTOCOMMIT") {
-			if at(i+1, "0") || at(i+1, "OFF") || at(i+1, "FALSE") {
-				return EffBegin
+		if !pg {
+			if e, ok := mysqlAutocommit(stmt); ok {
+				return e
 			}
-			return EffImplicitCommit
 		}
 		if !pg && at(1, "PASSWORD") {
 			return EffImplicitCommit
@@ -108,7 +151,8 @@ func Effect(d Dialect, stmt string) TxEffect {
 		}
 	} else if mysqlImplicit[w[0]] {
 		temporary := (w[0] == "CREATE" || w[0] == "DROP") && at(1, "TEMPORARY")
-		if !temporary && !(w[0] == "LOAD" && at(1, "DATA")) && !((w[0] == "CHECK" || w[0] == "ANALYZE") && !at(1, "TABLE")) {
+		table := at(1, "TABLE") || at(2, "TABLE") // ANALYZE [LOCAL] TABLE; not MariaDB's ANALYZE SELECT
+		if !temporary && !(w[0] == "LOAD" && at(1, "DATA")) && !((w[0] == "CHECK" || w[0] == "ANALYZE") && !table) {
 			return EffImplicitCommit
 		}
 	}
@@ -209,6 +253,19 @@ func (s *Session) txSet(open, failed bool, lost string) {
 	s.tx.Failed = failed
 }
 
+// txRestart ends the transaction (lost says why, reported once); under
+// MySQL's SET autocommit = 0 the next one has already begun, and the
+// notice carries over to it.
+func (s *Session) txRestart(lost string) {
+	s.txSet(false, false, lost)
+	if s.autocommitOff {
+		s.txSet(true, false, "")
+		s.txMu.Lock()
+		s.tx.Lost = lost
+		s.txMu.Unlock()
+	}
+}
+
 func (s *Session) txRecord(stmt string, affected int64) {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
@@ -267,6 +324,7 @@ func (s *Session) TxAlive(ctx context.Context) error {
 	if n == 0 {
 		discard(s.pinned)
 		s.pinned = nil
+		s.autocommitOff = false // a new connection starts with autocommit on
 		s.txSet(false, false, lostClosed)
 	}
 	return nil
@@ -337,10 +395,7 @@ func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int
 	}
 	var me *mysql.MySQLError
 	if errors.As(err, &me) && me.Number == 1213 {
-		s.txSet(false, false, "deadlock — the server rolled the transaction back")
-		if s.autocommitOff {
-			s.txSet(true, false, "")
-		}
+		s.txRestart("deadlock — the server rolled the transaction back")
 		return false
 	}
 	if err != nil {
@@ -375,6 +430,11 @@ func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int
 		s.txRecord(stmt, affected)
 	}
 	return false
+}
+
+func pgClosed(c *sql.Conn) bool {
+	_, closed := pgTxStatus(c)
+	return closed
 }
 
 // pgTxStatus is the Postgres connection's transaction status ('I' idle,

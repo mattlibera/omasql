@@ -319,3 +319,25 @@ func TestTxStaleSnapshotIgnored(t *testing.T) {
 		t.Errorf("an older snapshot reopened the badge")
 	}
 }
+
+// A Data-tab commit stuck behind the editor's locks can be cancelled.
+func TestCommitCancel(t *testing.T) {
+	be := &fakeBackend{conns: conns()}
+	d := newDriver(t, be)
+	d.keys("space")
+	d.keys("enter") // open the first table
+	d.keys("l", "i", "ctrl+u")
+	d.typeText("z")
+	d.keys("enter")
+	if d.m.grid.pending() != 1 {
+		t.Fatalf("pending %d (%q)", d.m.grid.pending(), d.m.flash)
+	}
+	d.keys("c")
+	m, cmd := d.m.applyCommit() // started, not yet finished
+	d.m = m
+	d.keys("ctrl+c")
+	d.run(cmd)
+	if len(be.sess.applied) != 0 || d.m.grid.pending() != 1 || d.m.committing || !strings.Contains(d.m.flash, "commit cancelled") {
+		t.Errorf("applied %d pending %d committing %v flash %q", len(be.sess.applied), d.m.grid.pending(), d.m.committing, d.m.flash)
+	}
+}

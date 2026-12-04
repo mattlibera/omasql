@@ -125,3 +125,20 @@ func TestSQLiteImportSkipsRowid(t *testing.T) {
 		t.Errorf("imported %q", out)
 	}
 }
+
+func TestSavedConnectionBeatsFileOfSameName(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	os.MkdirAll(filepath.Join(cfg, "omasql"), 0o700)
+	os.WriteFile(filepath.Join(cfg, "omasql", "connections.toml"), []byte("[[connection]]\nid='app.db'\nuser='root'\n"), 0o600)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	os.WriteFile("app.db", nil, 0o600) // an empty SQLite-looking file named like the id
+	c, err := findConnection(t.Context(), "app.db")
+	if err != nil || c.IsSQLite() {
+		t.Errorf("got %+v %v", c, err)
+	}
+	if _, saved := savedConnection("app.db"); !saved {
+		t.Error("savedConnection didn't find it")
+	}
+}

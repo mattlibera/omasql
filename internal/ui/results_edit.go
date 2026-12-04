@@ -255,8 +255,9 @@ func (m Model) applyResultCommit() (Model, tea.Cmd) {
 	stmts, sess, seq, idx, joins := m.commitStmts, m.sess, m.q.runSeq, m.q.resIdx, m.commitJoins
 	m.commitStmts, m.commitResult = nil, false
 	m.committing = true
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	m.commitCancel = cancel
 	return m, func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		// On the editor's connection either way, so the edits reach the rows
 		// it showed (temporary tables, session settings).
@@ -266,10 +267,13 @@ func (m Model) applyResultCommit() (Model, tea.Cmd) {
 }
 
 func (m Model) onResultCommitDone(msg resultCommitDoneMsg) (Model, tea.Cmd) {
-	m.committing = false
+	m.committing, m.commitCancel = false, nil
 	var txCmd tea.Cmd
 	if msg.sess == m.sess {
 		m, txCmd = m.applyTx(msg.tx)
+	}
+	if errors.Is(msg.err, db.ErrCancelled) || errors.Is(msg.err, context.Canceled) {
+		return m.flashErr("cancelled — nothing from these edits was saved; they're still staged"), txCmd
 	}
 	if msg.err != nil {
 		if errors.Is(msg.err, db.ErrTxFailed) {

@@ -76,7 +76,7 @@ func newRootCmd() *cobra.Command {
 						return err
 					}
 					extra, initial = []config.Connection{c}, c.ID
-				} else if config.IsSQLiteFile(args[0]) {
+				} else if _, saved := savedConnection(args[0]); !saved && config.IsSQLiteFile(args[0]) {
 					c, err := config.SQLiteFile(args[0])
 					if err != nil {
 						return err
@@ -285,7 +285,7 @@ func findConnection(ctx context.Context, id string) (config.Connection, error) {
 	if isDir(id) {
 		return projectConnection(ctx, id)
 	}
-	if config.IsSQLiteFile(id) {
+	if _, saved := savedConnection(id); !saved && config.IsSQLiteFile(id) {
 		return config.SQLiteFile(id)
 	}
 	conns, err := config.LoadConnections(config.ConnectionsPath())
@@ -297,6 +297,16 @@ func findConnection(ctx context.Context, id string) (config.Connection, error) {
 		return c, fmt.Errorf("unknown connection %q", id)
 	}
 	return c, nil
+}
+
+// savedConnection looks id up among the saved connections (which win over
+// a file of the same name in the working directory).
+func savedConnection(id string) (config.Connection, bool) {
+	conns, err := config.LoadConnections(config.ConnectionsPath())
+	if err != nil {
+		return config.Connection{}, false
+	}
+	return config.Find(conns, id)
 }
 
 func connectCLI(ctx context.Context, id string) (ui.Session, config.Connection, error) {

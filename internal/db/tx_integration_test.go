@@ -150,3 +150,41 @@ func TestTxAliveOtherServer(t *testing.T) {
 		}
 	}
 }
+
+// A connection dropped while SET autocommit = 0 was on: the next session
+// starts with autocommit on again, so COMMIT leaves nothing open.
+func TestTxAliveResetsAutocommitOff(t *testing.T) {
+	ctx := context.Background()
+	for _, srv := range servers {
+		s := open(t, srv, "local")
+		if _, err := s.Run(ctx, "SET autocommit = 0"); err != nil || !s.Tx().Open {
+			t.Fatalf("%s: %v", srv.name, err)
+		}
+		if _, err := s.DB().Exec(fmt.Sprintf("KILL %d", s.pinnedID)); err != nil {
+			t.Fatal(err)
+		}
+		s.TxAlive(ctx)
+		s.Run(ctx, "SELECT 1")
+		s.Run(ctx, "COMMIT")
+		if st := s.Tx(); st.Open {
+			t.Errorf("%s: badge open after the connection with autocommit = 0 was replaced", srv.name)
+		}
+	}
+}
+
+// A statement that kills its own connection right after the automatic
+// BEGIN: the next statement gets a fresh connection, not an error.
+func TestAutoBeginFatalPG(t *testing.T) {
+	ctx := context.Background()
+	s := openPGTest(t, "local")
+	s.SetManualCommit(true)
+	if _, err := s.Run(ctx, "UPDATE users SET name = name WHERE id = 5 AND pg_terminate_backend(pg_backend_pid())"); err == nil {
+		t.Fatal("the backend survived")
+	}
+	if s.Tx().Open {
+		t.Error("badge open after the connection died")
+	}
+	if _, err := s.Run(ctx, "SELECT 1"); err != nil {
+		t.Errorf("next statement: %v", err)
+	}
+}

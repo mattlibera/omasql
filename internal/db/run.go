@@ -158,6 +158,12 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) 
 				_, rerr := conn.ExecContext(context.Background(), "ROLLBACK")
 				s.log.add("ROLLBACK", 0, rerr)
 				s.txSet(false, false, "")
+				// A FATAL error (the backend was terminated) closes the
+				// connection without a driver-level bad-connection error.
+				if rerr != nil && s.pinned != nil && (isBadConn(rerr) || s.isPG() && pgClosed(conn)) {
+					discard(s.pinned)
+					s.pinned = nil
+				}
 				return
 			}
 			if s.afterStmt(conn, eff, stmt, res.Affected, err) && s.pinned != nil {
