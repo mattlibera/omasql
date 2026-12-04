@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -121,5 +122,21 @@ func TestFKJumpBackClampsCursor(t *testing.T) {
 	d.keys("ctrl+o")
 	if g := d.m.grid; g.table != "users" || g.cur >= len(g.rows) && len(g.rows) > 0 {
 		t.Fatalf("cur=%d rows=%d", g.cur, len(g.rows))
+	}
+}
+
+func TestFKJumpLandingDroppedOnError(t *testing.T) {
+	d, be := usersWithFK(t, db.ForeignKey{Name: "x", Columns: []string{"name"}, RefSchema: "other", RefTable: "orders", RefColumns: []string{"code"}})
+	d.keys("l")
+	d.holdKey("g")
+	_ = d.holdKey("d") // lookup
+	d.hold(fkMsg{sess: d.m.sess, key: fkKey("app", "users"), seq: d.m.grid.seq, gen: d.m.grid.gen, cur: d.m.grid.cur, col: d.m.grid.col,
+		fks: be.sess.fks["users"]})
+	if d.m.landing == nil {
+		t.Fatal("precondition: landing pending")
+	}
+	d.send(tablesMsg{sess: d.m.sess, err: errors.New("boom")})
+	if d.m.landing != nil {
+		t.Fatal("landing survived a failed table listing")
 	}
 }

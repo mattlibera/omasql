@@ -500,6 +500,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // from a connection (or session) since replaced
 		}
 		if msg.err != nil {
+			m.landing = nil
 			return m.showError(msg.err), nil
 		}
 		m.database, m.tables = msg.database, msg.tables
