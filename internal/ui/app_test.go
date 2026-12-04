@@ -35,9 +35,15 @@ type fakeSession struct {
 	readOnly  bool
 	used      string
 	streamed  []string
+	fks       map[string][]db.ForeignKey // per table; nil = the default fk_x
+	structs   int
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
+	f.structs++
+	if f.fks != nil {
+		return &db.Structure{ForeignKeys: f.fks[table]}, nil
+	}
 	d := "0"
 	return &db.Structure{
 		Columns:     []db.ColumnInfo{{Name: "id", Type: "int", Key: "PRI", Extra: "auto_increment"}, {Name: "name", Type: "varchar(255)", Nullable: true, Default: &d}},

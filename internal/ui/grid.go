@@ -57,7 +57,8 @@ type grid struct {
 	sortCol  string
 	sortDesc bool
 
-	kind     string // "table" | "view"
+	kind     string    // "table" | "view"
+	restore  *jumpMark // set while going back: page to refetch, cursor to restore
 	lastReq  db.PageRequest
 	lastKind pageKind
 

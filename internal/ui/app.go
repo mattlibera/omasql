@@ -102,6 +102,11 @@ type Model struct {
 	tableList  listPanel
 	previewSeq int
 
+	// foreign-key jumps (fkjump.go)
+	fks     map[string][]db.ForeignKey // per db\x00table, fetched on the first gd
+	jumps   []jumpMark                 // ctrl+o stack
+	landing *jumpMark                  // jump target waiting for its schema's tables
+
 	grid grid
 
 	mainTab    int // mainData | mainStructure | mainQuery
@@ -522,6 +527,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modal = modalNone
 			m.input.Blur()
 		}
+		if l := m.landing; l != nil {
+			m.landing = nil
+			if l.db == msg.database {
+				m.grid = grid{seq: m.grid.seq + 1, prefs: m.grid.prefs}
+				return m, tea.Batch(m.openMark(*l), schemaCmd)
+			}
+			m.flash = m.st.Error.Render(l.db + " isn't visible on this connection")
+		}
 		m.grid = grid{seq: m.grid.seq + 1}
 		return m, tea.Batch(m.schedulePreview(), schemaCmd)
 
@@ -547,19 +560,23 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.grid.cols = msg.cols
-		req, _ := m.grid.request(pageFirst)
-		return m, fetchPage(m.sess, m.grid.seq, pageFirst, req)
+		req, kind := m.grid.restoreRequest()
+		return m, fetchPage(m.sess, m.grid.seq, kind, req)
 
 	case pageMsg:
 		if msg.seq != m.grid.seq {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.grid.loading, m.grid.err = false, msg.err
+			m.grid.loading, m.grid.err, m.grid.restore = false, msg.err, nil
 			return m, nil
 		}
 		m.grid.apply(msg.kind, msg.req, msg.page)
+		m.grid.finishRestore()
 		return m, nil
+
+	case fkMsg:
+		return m.onFK(msg)
 
 	case editorDoneMsg:
 		if msg.err != nil {
@@ -700,6 +717,7 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	c := msg.p.conn
 	m.active, m.sess, m.connecting = &c, msg.sess, ""
 	m.roOverride = false
+	m.fks, m.jumps, m.landing = nil, nil, nil
 	m.database, m.tables = "", nil
 	m.tableList.setItems(nil)
 	m.grid = grid{seq: m.grid.seq + 1}
@@ -888,6 +906,12 @@ func (m Model) onKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.onEditorKey(k)
 	}
 
+	if m.focus == panelMain && m.mainTab == mainData && m.grid.pendingG {
+		if a, ok := m.km.Match(keymap.Grid, "g"+key); ok { // gd and friends
+			m.grid.pendingG = false
+			return m.act(string(a))
+		}
+	}
 	action, ok := m.km.Match(m.context(), key)
 	if !ok {
 		return m, nil
@@ -919,6 +943,12 @@ func (m Model) act(a string) (tea.Model, tea.Cmd) {
 	}
 	if m.focus == panelMain && a == "view_cell" && (m.mainTab == mainData || m.mainTab == mainQuery) {
 		return m.openPager()
+	}
+	if m.focus == panelMain && m.mainTab == mainData && a == "follow_fk" {
+		return m.followFK()
+	}
+	if m.focus == panelMain && m.mainTab == mainData && a == "jump_back" {
+		return m.jumpBack()
 	}
 	if m.focus == panelMain && m.mainTab == mainData && (a == "filter_rows" || a == "sort") {
 		return m.filterSortAction(a)
