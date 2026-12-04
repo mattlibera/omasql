@@ -66,7 +66,7 @@ func (s *Session) sqliteStructure(ctx context.Context, schema, table string) (*S
 			rows.Close()
 			return nil, err
 		}
-		c.info.Nullable = notnull == 0
+		c.info.Nullable = notnull == 0 && c.pk == 0
 		if def.Valid {
 			d := def.String
 			c.info.Default = &d

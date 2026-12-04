@@ -334,7 +334,9 @@ func (s *Session) sqliteColumns(ctx context.Context, schema, table string) ([]Co
 		if err := rows.Scan(&c.Name, &c.Type, &notnull, &key); err != nil {
 			return nil, err
 		}
-		c.Nullable, c.PK = notnull == 0, key > 0
+		// Key columns are treated as NOT NULL (SQLite reports INTEGER
+		// PRIMARY KEY as nullable: NULL there means "assign a rowid").
+		c.Nullable, c.PK = notnull == 0 && key == 0, key > 0
 		pk = pk || c.PK
 		taken[strings.ToLower(c.Name)] = true
 		out = append(out, c)

@@ -49,6 +49,9 @@ func (t Target) DialContext(ctx context.Context) (net.Conn, error) {
 
 // Describe is a short human form, e.g. "docker 127.0.0.1:33306".
 func (t Target) Describe(c config.Connection) string {
+	if c.IsSQLite() {
+		return t.Addr
+	}
 	return fmt.Sprintf("%s %s", c.Transport, t.Addr)
 }
 

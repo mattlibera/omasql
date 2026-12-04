@@ -187,7 +187,7 @@ func TestSQLiteSchema(t *testing.T) {
 		t.Errorf("schema columns %v %v", sc["users"], err)
 	}
 	cols, _ := s.Columns(ctx, "main", "users")
-	if !cols[0].PK || cols[0].Rowid || cols[1].Nullable || !cols[2].Nullable || cols[2].Type != "DATETIME" {
+	if !cols[0].PK || cols[0].Rowid || cols[0].Nullable || cols[1].Nullable || !cols[2].Nullable || cols[2].Type != "DATETIME" {
 		t.Errorf("users columns %+v", cols)
 	}
 	if vc, _ := s.Columns(ctx, "main", "v_users"); len(vc) != 2 || vc[0].PK {
@@ -321,6 +321,9 @@ func TestSQLiteEffect(t *testing.T) {
 			t.Errorf("%s: %v, want %v", stmt, got, want)
 		}
 	}
+	if _, noTx := TxPlan(SQLite, []string{"UPDATE a SET b = 1", "VACUUM"}, false, true); noTx != 1 {
+		t.Errorf("VACUUM after an auto-begun write: noTxAt %d", noTx)
+	}
 }
 
 func TestSQLiteResultSourceAndTemp(t *testing.T) {
@@ -371,8 +374,8 @@ func TestSQLiteStructure(t *testing.T) {
 	for _, c := range st.Columns {
 		cols = append(cols, c.Name+":"+c.Type+":"+c.Key)
 	}
-	if strings.Join(cols, ",") != "id:INTEGER:PRI,pid:INTEGER:MUL,code:TEXT:" {
-		t.Errorf("columns %v", cols)
+	if strings.Join(cols, ",") != "id:INTEGER:PRI,pid:INTEGER:MUL,code:TEXT:" || st.Columns[0].Nullable {
+		t.Errorf("columns %v (id nullable %v)", cols, st.Columns[0].Nullable)
 	}
 	var idx []string
 	for _, in := range st.Indexes {
