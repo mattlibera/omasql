@@ -289,8 +289,17 @@ func TestPGStructure(t *testing.T) {
 	if len(st.Indexes) != 3 || !st.Indexes[0].Primary || st.Indexes[0].Type != "BTREE" {
 		t.Errorf("indexes: %+v", st.Indexes)
 	}
-	if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].OnDelete != "CASCADE" {
+	if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].RefSchema != "public" || st.ForeignKeys[0].OnDelete != "CASCADE" {
 		t.Errorf("fks: %+v", st.ForeignKeys)
+	}
+	x, err := s.Structure(ctx, "other", "refs")
+	if err != nil || len(x.ForeignKeys) != 2 {
+		t.Fatalf("cross-schema fks: %+v %v", x, err)
+	}
+	for _, fk := range x.ForeignKeys {
+		if fk.RefSchema != "public" || (fk.RefTable != "users" && fk.RefTable != `we"ird name`) {
+			t.Errorf("cross-schema fk: %+v", fk)
+		}
 	}
 	if len(st.Triggers) != 1 || st.Triggers[0].Timing != "BEFORE" || st.Triggers[0].Event != "INSERT" {
 		t.Errorf("triggers: %+v", st.Triggers)

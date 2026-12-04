@@ -59,3 +59,9 @@ CREATE TABLE fixture.orders (
   CONSTRAINT orders_user_fk FOREIGN KEY (user_id) REFERENCES fixture.users (id) ON DELETE CASCADE
 );
 CREATE TRIGGER fixture.orders_bi BEFORE INSERT ON fixture.orders FOR EACH ROW SET NEW.total = NEW.total;
+
+CREATE TABLE fixture_b.refs (
+  id INT PRIMARY KEY,
+  user_id INT,
+  CONSTRAINT refs_user_fk FOREIGN KEY (user_id) REFERENCES fixture.users (id)
+);

@@ -62,4 +62,10 @@ BEGIN
 END $$;
 CREATE TRIGGER orders_bi BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION orders_bi();
 
+CREATE TABLE other.refs (
+  id INT PRIMARY KEY,
+  user_id INT REFERENCES public.users(id),
+  w_id INT REFERENCES public."we""ird name"(id)
+);
+
 ANALYZE;

@@ -179,8 +179,12 @@ func (m Model) structureLines(w, h int) []string {
 		out = append(out, "", head("Foreign keys"))
 		var fr [][]string
 		for _, fk := range s.ForeignKeys {
+			ref := fk.RefTable
+			if fk.RefSchema != "" && fk.RefSchema != m.sv.db {
+				ref = fk.RefSchema + "." + ref
+			}
 			fr = append(fr, []string{fk.Name,
-				"(" + strings.Join(fk.Columns, ", ") + ") → " + fk.RefTable + "(" + strings.Join(fk.RefColumns, ", ") + ")",
+				"(" + strings.Join(fk.Columns, ", ") + ") → " + ref + "(" + strings.Join(fk.RefColumns, ", ") + ")",
 				m.st.Muted.Render(fmt.Sprintf("on update %s · on delete %s", strings.ToLower(fk.OnUpdate), strings.ToLower(fk.OnDelete)))})
 		}
 		out = append(out, alignRows(fr)...)

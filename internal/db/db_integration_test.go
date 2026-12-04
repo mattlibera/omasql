@@ -370,8 +370,12 @@ func TestStructure(t *testing.T) {
 		if !found {
 			t.Errorf("%s unique index missing: %+v", s.name, st.Indexes)
 		}
-		if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].OnDelete != "CASCADE" {
+		if len(st.ForeignKeys) != 1 || st.ForeignKeys[0].RefTable != "users" || st.ForeignKeys[0].RefSchema != "fixture" || st.ForeignKeys[0].OnDelete != "CASCADE" {
 			t.Errorf("%s fks: %+v", s.name, st.ForeignKeys)
+		}
+		if x, err := sess.Structure(ctx, "fixture_b", "refs"); err != nil || len(x.ForeignKeys) != 1 ||
+			x.ForeignKeys[0].RefSchema != "fixture" || x.ForeignKeys[0].RefTable != "users" {
+			t.Errorf("%s cross-database fk: %+v %v", s.name, x, err)
 		}
 		if len(st.Triggers) != 1 || st.Triggers[0].Timing != "BEFORE" {
 			t.Errorf("%s triggers: %+v", s.name, st.Triggers)

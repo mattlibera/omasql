@@ -99,18 +99,21 @@ func (s *Session) pgStructure(ctx context.Context, schema, table string) (*Struc
 	rows, err = s.query(ctx, `SELECT con.conname,
 			(SELECT string_agg(a.attname, E'\n' ORDER BY k.i) FROM unnest(con.conkey) WITH ORDINALITY k(n, i)
 			 JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n),
-			con.confrelid::regclass::text,
+			rn.nspname, rc.relname,
 			(SELECT string_agg(a.attname, E'\n' ORDER BY k.i) FROM unnest(con.confkey) WITH ORDINALITY k(n, i)
 			 JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.n),
 			con.confupdtype::text, con.confdeltype::text
-		FROM pg_constraint con WHERE con.conrelid = $1 AND con.contype = 'f' ORDER BY con.conname`, oid)
+		FROM pg_constraint con
+		JOIN pg_class rc ON rc.oid = con.confrelid
+		JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+		WHERE con.conrelid = $1 AND con.contype = 'f' ORDER BY con.conname`, oid)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var fk ForeignKey
 		var cols, refCols, upd, del string
-		if err := rows.Scan(&fk.Name, &cols, &fk.RefTable, &refCols, &upd, &del); err != nil {
+		if err := rows.Scan(&fk.Name, &cols, &fk.RefSchema, &fk.RefTable, &refCols, &upd, &del); err != nil {
 			rows.Close()
 			return nil, err
 		}

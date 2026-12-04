@@ -28,6 +28,7 @@ type Index struct {
 type ForeignKey struct {
 	Name               string
 	Columns            []string
+	RefSchema          string // MySQL database / Postgres schema of RefTable
 	RefTable           string
 	RefColumns         []string
 	OnUpdate, OnDelete string
@@ -103,7 +104,7 @@ func (s *Session) Structure(ctx context.Context, db, table string) (*Structure, 
 		st.Indexes = append(st.Indexes, *idx[n])
 	}
 
-	rows, err = s.query(ctx, `SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE
+	rows, err = s.query(ctx, `SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UPDATE_RULE, r.DELETE_RULE
 		FROM information_schema.KEY_COLUMN_USAGE k
 		JOIN information_schema.REFERENTIAL_CONSTRAINTS r
 		  ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
@@ -115,14 +116,14 @@ func (s *Session) Structure(ctx context.Context, db, table string) (*Structure, 
 	fks := map[string]*ForeignKey{}
 	var fkOrder []string
 	for rows.Next() {
-		var name, col, rt, rc, upd, del string
-		if err := rows.Scan(&name, &col, &rt, &rc, &upd, &del); err != nil {
+		var name, col, rs, rt, rc, upd, del string
+		if err := rows.Scan(&name, &col, &rs, &rt, &rc, &upd, &del); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		fk, ok := fks[name]
 		if !ok {
-			fk = &ForeignKey{Name: name, RefTable: rt, OnUpdate: upd, OnDelete: del}
+			fk = &ForeignKey{Name: name, RefSchema: rs, RefTable: rt, OnUpdate: upd, OnDelete: del}
 			fks[name] = fk
 			fkOrder = append(fkOrder, name)
 		}
