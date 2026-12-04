@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/mattlibera/omasql/actions/workflows/ci.yml/badge.svg)](https://github.com/mattlibera/omasql/actions/workflows/ci.yml)
 
-A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal: numbered panels, vim keys, staged edits you review before committing. It runs on any Linux (and should on macOS), and is at its best on [Omarchy](https://omarchy.org), where its colours follow the Omarchy theme live.
+A lazygit-style MySQL, MariaDB, PostgreSQL and SQLite client for the terminal: numbered panels, vim keys, staged edits you review before committing. It runs on any Linux (and should on macOS), and is at its best on [Omarchy](https://omarchy.org), where its colours follow the Omarchy theme live.
 
 ## Install
 
@@ -75,6 +75,24 @@ password  = "keyring"
 
 Postgres containers are discovered in `[1]` too, `omasql .` understands `DB_CONNECTION=pgsql`, and `postgres://` URLs work anywhere a connection id does. `shell` and `dump` use pgcli or psql, and pg_dump (`omarchy pkg add postgresql-libs`).
 
+### SQLite
+
+A database file is a connection too: `omasql path/to/app.sqlite` (any SQLite file, or an empty `.sqlite`/`.db` one), `sqlite:///abs/path` URLs, and `omasql .` in a Laravel project with `DB_CONNECTION=sqlite` (`DB_DATABASE`, relative to the project, default `database/database.sqlite`). Press `s` in `[1]` to save one, or add it by hand:
+
+```toml
+[[connection]]
+id     = "app-lite"
+name   = "app (SQLite)"
+engine = "sqlite"
+path   = "~/code/app/database/database.sqlite"
+```
+
+There's no host, user or password. `env`, `readonly` (enforced by SQLite), `manual_commit`, `color` and `group` work as for servers, and opening a path that doesn't exist is an error rather than a new empty database.
+
+- Values are shown exactly as stored: dates stay the text (or number) in the file, and floats round-trip. Editing one cell never rewrites the others.
+- Tables without a primary key are editable through SQLite's `rowid`, shown as the first column. Updates and deletes also check every other loaded value, so a row that changed (or was renumbered by `VACUUM`) since it was loaded is refused rather than edited.
+- `shell` runs litecli or sqlite3, and `dump`/`restore` use sqlite3 (`omarchy pkg add sqlite`). There's no Processes tab or `tunnel`: there's no server.
+
 ## Keys
 
 The basics. `?` shows everything for the panel you're in, and every key can be rebound under `[keybinding.<context>]` in `~/.config/omasql/config.toml`.
@@ -136,7 +154,7 @@ If you run omasql inside tmux, add `set -g focus-events on` to your tmux config 
 ## CLI
 
 ```sh
-omasql [connection]              # TUI
+omasql [connection]              # TUI (or a project dir, a SQLite file, a mysql://, postgres:// or sqlite:// URL)
 omasql ls [--json]               # saved connections
 omasql test <connection>         # check a connection
 omasql exec <connection> "sql"   # -f table|csv|tsv|json|jsonl, streamed with no row limit (csv/tsv write NULL as \N, --null to change); --yes for destructive SQL

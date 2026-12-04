@@ -1,6 +1,6 @@
 # omasql — spec
 
-A keyboard-driven TUI MySQL/MariaDB and PostgreSQL client for Omarchy. Basically TablePlus in a terminal: a saved list of connections, a table browser, a data grid you can edit, and a query editor. It uses the Omarchy theme and follows theme changes live.
+A keyboard-driven TUI MySQL/MariaDB, PostgreSQL and SQLite client for Omarchy. Basically TablePlus in a terminal: a saved list of connections, a table browser, a data grid you can edit, and a query editor. It uses the Omarchy theme and follows theme changes live.
 
 ## 1. Positioning and non-goals
 
@@ -13,8 +13,14 @@ A keyboard-driven TUI MySQL/MariaDB and PostgreSQL client for Omarchy. Basically
   - Docker discovery (postgres, postgis, timescaledb and pgvector images, with `POSTGRES_*` credentials), `.env` (`DB_CONNECTION=pgsql`), `postgres://` URLs, and Unix sockets in `/run/postgresql`;
   - `shell` and `dump` (pgcli or psql, and pg_dump, with a temporary `PGPASSFILE` and read-only via `PGOPTIONS`).
 
+**SQLite (`engine = "sqlite"`, `path = …`, or a file/`sqlite://` URL/Laravel `.env` directly):** the same UI again through the seam (design: `docs/superpowers/specs/2026-12-04-sqlite-design.md`). The driver is `ncruces/go-sqlite3`, which is pure Go, so the build stays static.
+  - Row queries use its statement API, so values keep their stored type and bytes; its database/sql layer would turn DATETIME columns into times.
+  - The editor's transaction state comes from `sqlite3_get_autocommit`, cancel interrupts in-process, and read-only is `mode=ro`.
+  - Tables without a primary key are keyed on `rowid`, with every other loaded value matched on update and delete.
+  - `main` sits where a MySQL database would. There's no Processes tab, tunnel or liveness check.
+
 **Non-goals for v1:**
-- SQLite or other engines beyond MySQL/MariaDB and PostgreSQL. sqlit goes multi-engine and ends up as a lowest-common-denominator UI. Postgres was added through the dialect seam without changing the design, and any further engine has to clear the same bar.
+- Engines beyond MySQL/MariaDB, PostgreSQL and SQLite. sqlit goes multi-engine and ends up as a lowest-common-denominator UI. Postgres and SQLite were added through the dialect seam without changing the design, and any further engine has to clear the same bar.
 - Schema design or ERD tooling.
 - Being a general shell REPL. `mycli` already does that, and we can hand off to it (see §8).
 
