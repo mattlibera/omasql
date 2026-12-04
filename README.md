@@ -4,6 +4,10 @@
 
 A lazygit-style MySQL, MariaDB, PostgreSQL and SQLite client for the terminal: numbered panels, vim keys, staged edits you review before committing. It runs on any Linux (and should on macOS), and is at its best on [Omarchy](https://omarchy.org), where its colours follow the Omarchy theme live.
 
+![omasql: browse tables, filter, follow a foreign key, stage and review edits, run a query, roll back a manual transaction](docs/demo.gif)
+
+<sub>Recorded with `make demo` (VHS) on a seeded SQLite database; see `docs/demo/`.</sub>
+
 ## Install
 
 Needs Go 1.27+ (`omarchy pkg add go`, your package manager, or [go.dev](https://go.dev/dl/)).
