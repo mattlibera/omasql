@@ -461,3 +461,21 @@ func TestStream(t *testing.T) {
 		}
 	}
 }
+
+func TestReferencedBy(t *testing.T) {
+	ctx := context.Background()
+	for _, s := range servers {
+		sess := open(t, s, "local")
+		refs, err := sess.ReferencedBy(ctx, "fixture", "users")
+		if err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		got := fmt.Sprint(refs)
+		if got != "[{orders_user_fk fixture orders [user_id] [id]} {refs_user_fk fixture_b refs [user_id] [id]}]" {
+			t.Errorf("%s: %s", s.name, got)
+		}
+		if refs, err := sess.ReferencedBy(ctx, "fixture", "audit_log"); err != nil || len(refs) != 0 {
+			t.Errorf("%s audit_log: %v %v", s.name, refs, err)
+		}
+	}
+}

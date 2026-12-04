@@ -325,3 +325,20 @@ func TestPGStructure(t *testing.T) {
 		t.Errorf("view: %v %s", err, v.CreateSQL)
 	}
 }
+
+func TestPGReferencedBy(t *testing.T) {
+	ctx := context.Background()
+	s := openPGTest(t, "local")
+	refs, err := s.ReferencedBy(ctx, "public", "users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 2 || refs[0].Schema != "other" || refs[0].Table != "refs" || refs[0].Columns[0] != "user_id" ||
+		refs[1].Schema != "public" || refs[1].Table != "orders" || refs[1].RefColumns[0] != "id" {
+		t.Errorf("users: %+v", refs)
+	}
+	refs, err = s.ReferencedBy(ctx, "public", `we"ird name`)
+	if err != nil || len(refs) != 1 || refs[0].Table != "refs" || refs[0].Columns[0] != "w_id" {
+		t.Errorf("weird: %+v %v", refs, err)
+	}
+}
