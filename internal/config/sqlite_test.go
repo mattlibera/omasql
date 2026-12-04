@@ -18,7 +18,7 @@ func TestSQLiteConnection(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	for _, body := range []string{
-		"[[connection]]\nid='a'\nengine='sqlite'\n",                              // no path
+		"[[connection]]\nid='a'\nengine='sqlite'\n",                                // no path
 		"[[connection]]\nid='a'\nengine='sqlite'\npath='/x.db'\ntransport='tcp'\n", // a transport
 		"[[connection]]\nid='a'\nengine='sqlite'\npath='/x.db'\nhost='h'\n",        // a host
 		"[[connection]]\nid='a'\nengine='sqlite'\npath='/x.db'\npassword='keyring'\n",

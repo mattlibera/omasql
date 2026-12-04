@@ -42,7 +42,7 @@ func (sqliteDialect) QuoteLiteral(v Value) string {
 	return "'" + strings.ReplaceAll(string(v.Raw), "'", "''") + "'"
 }
 func (sqliteDialect) Placeholder(int) string { return "?" }
-func (sqliteDialect) LimitOne() string        { return "" } // UPDATE … LIMIT isn't in default builds
+func (sqliteDialect) LimitOne() string       { return "" } // UPDATE … LIMIT isn't in default builds
 func (d sqliteDialect) Qualify(schema, table string) string {
 	return d.QuoteIdent(schema) + "." + d.QuoteIdent(table)
 }
