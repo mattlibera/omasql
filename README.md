@@ -1,5 +1,7 @@
 # omasql
 
+[![CI](https://github.com/mattlibera/omasql/actions/workflows/ci.yml/badge.svg)](https://github.com/mattlibera/omasql/actions/workflows/ci.yml)
+
 A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal: numbered panels, vim keys, staged edits you review before committing. It runs on any Linux (and should on macOS), and is at its best on [Omarchy](https://omarchy.org), where its colours follow the Omarchy theme live.
 
 ## Install
@@ -135,7 +137,8 @@ Anywhere a connection id goes, a project directory (`.`) or a `mysql://user@host
 
 ```sh
 make test               # unit tests
-make test-integration   # starts MySQL 8.4 and MariaDB 10.11 containers and runs integration tests
+make test-integration   # starts MySQL 8.4, MariaDB 10.11 and PostgreSQL 17 containers and runs integration tests
+make testdb-down        # removes them
 ```
 
 See `SPEC.md` for the design.

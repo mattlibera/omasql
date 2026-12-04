@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -31,7 +32,19 @@ import (
 	"github.com/mattlibera/omasql/internal/ui"
 )
 
-var version = "dev"
+// version is set by `make` (-ldflags -X); `go install …@v0.1.0` leaves it
+// empty and the module version comes from the build info instead.
+var version = ""
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
@@ -48,7 +61,7 @@ func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "omasql [connection-id | project-dir | mysql:// or postgres:// url]",
 		Short:         "A lazygit-style MySQL, MariaDB and PostgreSQL client for the terminal",
-		Version:       version,
+		Version:       buildVersion(),
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
