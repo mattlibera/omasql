@@ -19,6 +19,8 @@ func sqliteShell(c config.Connection, client string, look func(string) (string, 
 	ro := c.IsReadOnly()
 	candidates := []string{"litecli", "sqlite3"}
 	switch {
+	case client != "" && ro && !strings.Contains(client, "sqlite3"):
+		return tunnel.Invocation{}, fmt.Errorf("the connection is read-only and only sqlite3 -readonly enforces that; leave out --client %s", client)
 	case client != "":
 		candidates = []string{client}
 	case ro:
@@ -58,6 +60,14 @@ func sqliteRestore(c config.Connection, look func(string) (string, error), extra
 		return tunnel.Invocation{}, errors.New(needSQLite3)
 	}
 	return tunnel.Invocation{Path: p, Args: append(append([]string{"-bail"}, extra...), c.Path)}, nil
+}
+
+// sqliteExists refuses a missing database file: sqlite3 would create it.
+func sqliteExists(c config.Connection) error {
+	if _, err := os.Stat(c.Path); err != nil {
+		return fmt.Errorf("no database at %s (sqlite3 would create an empty one there)", c.Path)
+	}
+	return nil
 }
 
 // runSQLiteClient runs a local client (no tunnel, no password).

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -99,6 +100,8 @@ func runImport(ctx context.Context, args []string, f importFlags) error {
 	if len(cols) == 0 {
 		return fmt.Errorf("no table %s in %s", table, container)
 	}
+	// SQLite's rowid key isn't a column to fill from a file.
+	cols = slices.DeleteFunc(cols, func(c db.Column) bool { return c.Rowid })
 	m, err := importer.Map(rd, f.columns, cols)
 	if err != nil {
 		return err

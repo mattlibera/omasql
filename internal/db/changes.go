@@ -234,7 +234,14 @@ func (s *Session) ApplyInEditor(ctx context.Context, stmts []Statement, join boo
 			return err
 		}
 		if s.isSQLite() {
-			s.txSet(join && !sqliteAutocommit(c), false, "")
+			now := join && !sqliteAutocommit(c)
+			lost := ""
+			if join && open && !now && err != nil {
+				// SQLite rolled back the whole transaction (an interrupted
+				// write does), earlier writes included.
+				lost = "SQLite rolled the transaction back after the error"
+			}
+			s.txSet(now, false, lost)
 			return err
 		}
 		if s.isPG() {

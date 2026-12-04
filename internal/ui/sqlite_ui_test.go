@@ -56,3 +56,23 @@ func TestSQLiteDumpArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteGridCommitWhileEditorWrites(t *testing.T) {
+	be := &fakeBackend{conns: []config.Connection{{ID: "lite", Name: "Lite", Engine: config.SQLite, Path: "/data/app.sqlite", Password: "none", Env: "staging"}}}
+	d := newDriver(t, be)
+	d.keys("space")
+	d.runSQL("UPDATE users SET name = 'x' WHERE id = 1")
+	if !d.m.tx.Open {
+		t.Fatal("no transaction")
+	}
+	d.keys("[", "[") // back to the Data tab
+	if d.m.mainTab != mainData {
+		t.Fatalf("tab %d", d.m.mainTab)
+	}
+	d.keys("l", "i", "ctrl+u")
+	d.typeText("y")
+	d.keys("enter", "c")
+	if d.m.modal == modalCommit || !strings.Contains(d.m.flash, "write lock") {
+		t.Errorf("modal %d flash %q", d.m.modal, d.m.flash)
+	}
+}

@@ -86,7 +86,23 @@ func inTrigger(s string) bool {
 	for _, x := range w[1:min(len(w), 4)] {
 		trig = trig || x == "TRIGGER"
 	}
-	return trig && w[len(w)-1] != "END"
+	if !trig {
+		return false
+	}
+	// The body is BEGIN … END, and CASE … END can nest inside it.
+	depth, started := 0, false
+	for _, x := range w {
+		switch x {
+		case "BEGIN":
+			depth++
+			started = true
+		case "CASE":
+			depth++
+		case "END":
+			depth--
+		}
+	}
+	return !started || depth > 0
 }
 
 func isIdentByte(c byte) bool {

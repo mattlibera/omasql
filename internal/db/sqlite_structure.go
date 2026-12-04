@@ -17,7 +17,7 @@ func (s *Session) sqliteStructure(ctx context.Context, schema, table string) (*S
 	st := &Structure{}
 	var kind string
 	var create sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT type, sql FROM `+q+`.sqlite_schema WHERE name = ? AND type IN ('table', 'view')`, table).Scan(&kind, &create)
+	err := s.db.QueryRowContext(ctx, `SELECT type, sql FROM `+q+`.sqlite_schema WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')`, table).Scan(&kind, &create)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("no table %s.%s", schema, table)
 	}
@@ -96,12 +96,12 @@ func (s *Session) sqliteStructure(ctx context.Context, schema, table string) (*S
 		if in.origin == "pk" {
 			continue // shown as PRIMARY
 		}
-		names, err := s.strings(ctx, `SELECT name FROM pragma_index_info(?, ?) ORDER BY seqno`, in.name, schema)
+		names, err := s.sqliteIndexColumns(ctx, schema, in.name)
 		if err != nil {
 			return nil, err
 		}
 		st.Indexes = append(st.Indexes, Index{Name: in.name, Unique: in.unique, Columns: names})
-		if len(names) == 0 || key[names[0]] != "" {
+		if len(names) == 0 || key[names[0]] != "" || strings.HasPrefix(names[0], "<") {
 			continue
 		}
 		switch {
@@ -144,6 +144,33 @@ func (s *Session) sqliteStructure(ctx context.Context, schema, table string) (*S
 		st.Triggers = append(st.Triggers, sqliteTrigger(name, body.String))
 	}
 	return st, rows.Err()
+}
+
+// sqliteIndexColumns names an index's columns; an expression shows as
+// <expression>.
+func (s *Session) sqliteIndexColumns(ctx context.Context, schema, index string) ([]string, error) {
+	rows, err := s.query(ctx, `SELECT cid, name FROM pragma_index_info(?, ?) ORDER BY seqno`, index, schema)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cid int
+		var name sql.NullString
+		if err := rows.Scan(&cid, &name); err != nil {
+			return nil, err
+		}
+		switch {
+		case name.Valid:
+			out = append(out, name.String)
+		case cid == -1:
+			out = append(out, "rowid")
+		default:
+			out = append(out, "<expression>")
+		}
+	}
+	return out, rows.Err()
 }
 
 // sqliteTrigger reads timing and event from a CREATE TRIGGER statement.
@@ -204,16 +231,12 @@ func (s *Session) sqliteForeignKeys(ctx context.Context, schema, table string) (
 	for i := range out {
 		fk := &out[i]
 		if missingTo[i] {
-			pcols, err := s.sqliteColumns(ctx, schema, fk.RefTable)
+			// The parent's primary key, in key order.
+			pk, err := s.strings(ctx, `SELECT name FROM pragma_table_info(?, ?) WHERE pk > 0 ORDER BY pk`, fk.RefTable, schema)
 			if err != nil {
 				return nil, err
 			}
-			fk.RefColumns = nil
-			for _, c := range pcols {
-				if c.PK && !c.Rowid {
-					fk.RefColumns = append(fk.RefColumns, c.Name)
-				}
-			}
+			fk.RefColumns = pk
 		}
 		fk.Name = table + "_" + strings.Join(fk.Columns, "_") + "_fkey"
 	}

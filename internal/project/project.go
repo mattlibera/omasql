@@ -132,9 +132,10 @@ func Detect(dir string, containers []docker.Container) (config.Connection, error
 	if env["DB_CONNECTION"] == "sqlite" || strings.HasPrefix(firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]), "sqlite:") {
 		// Laravel's default: database/database.sqlite in the project.
 		p := firstNonEmpty(env["DB_DATABASE"], filepath.Join("database", "database.sqlite"))
-		if u := firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]); strings.HasPrefix(u, "sqlite:") {
-			if pu, err := config.ParseURL(u); err == nil {
-				p = pu.Path
+		if raw := firstNonEmpty(env["DB_URL"], env["DATABASE_URL"]); strings.HasPrefix(raw, "sqlite:") {
+			// Relative to the project, not omasql's working directory.
+			if u, err := url.Parse(raw); err == nil {
+				p = firstNonEmpty(u.Host+u.Path, u.Opaque, p)
 			}
 		}
 		if !filepath.IsAbs(p) {

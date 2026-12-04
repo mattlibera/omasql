@@ -105,3 +105,10 @@ func TestDetectSQLite(t *testing.T) {
 		t.Errorf("absolute path: %+v", c)
 	}
 }
+
+func TestDetectSQLiteURLRelative(t *testing.T) {
+	dir := projectDir(t, "lara4", "DB_URL=sqlite:database/x.sqlite\n")
+	if c, err := Detect(dir, nil); err != nil || c.Path != filepath.Join(dir, "database", "x.sqlite") {
+		t.Errorf("%+v %v", c, err)
+	}
+}

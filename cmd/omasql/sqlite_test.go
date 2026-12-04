@@ -34,6 +34,9 @@ func TestSQLiteInvocations(t *testing.T) {
 	if inv.Path != "/usr/bin/sqlite3" || strings.Join(inv.Args, " ") != "-readonly -header /d/app.sqlite" {
 		t.Errorf("read-only shell should use sqlite3 -readonly: %+v", inv)
 	}
+	if _, err := sqliteShell(c, "litecli", lookIn("litecli", "sqlite3"), nil); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("litecli on a read-only connection: %v", err)
+	}
 	if _, err := sqliteShell(c, "", lookIn(), nil); err == nil || !strings.Contains(err.Error(), "sqlite3") {
 		t.Errorf("no client: %v", err)
 	}
@@ -77,5 +80,48 @@ func TestSQLiteDumpRestoreRoundTrip(t *testing.T) {
 	root.SetArgs([]string{"tunnel", src})
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "SQLite") {
 		t.Errorf("tunnel to a file: %v", err)
+	}
+}
+
+func TestSQLiteCLINeverCreatesFiles(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("no sqlite3")
+	}
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	missing := filepath.Join(t.TempDir(), "typo.sqlite")
+	os.MkdirAll(filepath.Join(cfg, "omasql"), 0o700)
+	os.WriteFile(filepath.Join(cfg, "omasql", "connections.toml"), []byte("[[connection]]\nid='lite'\nengine='sqlite'\npath='"+missing+"'\n"), 0o600)
+	dump := filepath.Join(t.TempDir(), "d.sql")
+	os.WriteFile(dump, []byte("CREATE TABLE t (a);\n"), 0o600)
+	for _, args := range [][]string{{"shell", "lite"}, {"restore", "lite", dump, "--yes"}} {
+		root := newRootCmd()
+		root.SetArgs(args)
+		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "typo.sqlite") {
+			t.Errorf("%s: %v", args[0], err)
+		}
+		if _, err := os.Stat(missing); err == nil {
+			t.Fatalf("%s created the missing file", args[0])
+		}
+	}
+}
+
+func TestSQLiteImportSkipsRowid(t *testing.T) {
+	if _, err := exec.LookPath("sqlite3"); err != nil {
+		t.Skip("no sqlite3")
+	}
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.sqlite")
+	exec.Command("sqlite3", db, "CREATE TABLE t (a, b)").Run()
+	csv := filepath.Join(dir, "in.csv")
+	os.WriteFile(csv, []byte("1,2\n"), 0o600)
+	root := newRootCmd()
+	root.SetArgs([]string{"import", db, "t", csv, "--no-header", "--yes"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := exec.Command("sqlite3", db, "SELECT a || ',' || b FROM t").Output()
+	if strings.TrimSpace(string(out)) != "1,2" {
+		t.Errorf("imported %q", out)
 	}
 }

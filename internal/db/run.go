@@ -184,6 +184,9 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) 
 	defer func() { res.Database = useDB }()
 	if s.isSQLite() {
 		res, err = s.sqliteRun(ctx, conn, stmt, sink)
+		if sinkErr != nil {
+			return res, sinkErr // the sink stopped it, not the user
+		}
 		return res, err
 	}
 	done := make(chan struct{})

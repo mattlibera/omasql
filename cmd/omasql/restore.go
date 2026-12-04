@@ -198,6 +198,9 @@ func runRestore(cmd *cobra.Command, args []string, yes bool, database string) er
 		if c.IsReadOnly() {
 			return errors.New("the connection is read-only (env = production); restore into a writable copy")
 		}
+		if err := sqliteExists(c); err != nil {
+			return err
+		}
 		if !yes {
 			if err := confirmRestore(c, own[1]); err != nil {
 				return err

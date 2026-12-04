@@ -321,6 +321,9 @@ func TestSQLiteEffect(t *testing.T) {
 			t.Errorf("%s: %v, want %v", stmt, got, want)
 		}
 	}
+	if commits, _ := TxPlan(SQLite, []string{"BEGIN"}, true, false); commits != -1 {
+		t.Errorf("BEGIN inside a SQLite transaction errors, it doesn't commit (commitsAt %d)", commits)
+	}
 	if _, noTx := TxPlan(SQLite, []string{"UPDATE a SET b = 1", "VACUUM"}, false, true); noTx != 1 {
 		t.Errorf("VACUUM after an auto-begun write: noTxAt %d", noTx)
 	}
@@ -423,5 +426,115 @@ func TestSQLiteStructure(t *testing.T) {
 	}
 	if r, err := s.Run(ctx, "INSERT INTO child (pid, code) VALUES (1, 'p')"); err != nil || r.Affected != 1 {
 		t.Errorf("insert child: %+v %v", r, err)
+	}
+}
+
+// ---- review fixes ----
+
+func TestSQLiteReadOnlyAttach(t *testing.T) {
+	p := sqliteFile(t, fixtureSQLite)
+	s := openSQLiteTest(t, p, true)
+	ctx := context.Background()
+	if _, err := s.Run(ctx, "ATTACH '"+p+"' AS w"); err == nil {
+		s.Run(ctx, "INSERT INTO w.logs VALUES ('sneak', 9)")
+	}
+	var n int
+	s.DB().QueryRow("SELECT count(*) FROM logs WHERE msg = 'sneak'").Scan(&n)
+	if n != 0 {
+		t.Error("read-only bypassed through ATTACH")
+	}
+	other := filepath.Join(t.TempDir(), "new.db")
+	s.Run(ctx, "ATTACH '"+other+"' AS x")
+	if _, err := os.Stat(other); err == nil {
+		t.Error("ATTACH on a read-only connection created a file")
+	}
+}
+
+func TestSQLiteSplitTriggerCase(t *testing.T) {
+	src := "CREATE TRIGGER tr BEFORE INSERT ON x BEGIN SELECT CASE WHEN new.a<0 THEN RAISE(ABORT,'neg') END; END; SELECT 1;;"
+	got := Split(SQLite, src)
+	if len(got) != 2 || !strings.HasSuffix(got[0].Text, "END; END") {
+		t.Errorf("split: %+v", got)
+	}
+	s := openSQLiteTest(t, sqliteFile(t, fixtureSQLite), false)
+	if _, err := s.Run(context.Background(), "SELECT 1;;"); err != nil {
+		t.Errorf("SELECT 1;; : %v", err)
+	}
+}
+
+func TestSQLiteStructureEdges(t *testing.T) {
+	s := openSQLiteTest(t, sqliteFile(t, `
+CREATE TABLE Users (id INTEGER PRIMARY KEY, name TEXT);
+CREATE INDEX users_lower ON Users(lower(name));
+CREATE TABLE pk2 (b TEXT, a TEXT, PRIMARY KEY (a, b));
+CREATE TABLE ref2 (x TEXT, y TEXT, FOREIGN KEY (x, y) REFERENCES PK2);
+CREATE TABLE noKey (v TEXT);
+CREATE TRIGGER noKey AFTER INSERT ON noKey BEGIN SELECT 1; END;
+`), false)
+	ctx := context.Background()
+	st, err := s.Structure(ctx, "main", "Users")
+	if err != nil {
+		t.Fatalf("expression index: %v", err)
+	}
+	if len(st.Indexes) != 2 || st.Indexes[1].Columns[0] != "<expression>" {
+		t.Errorf("indexes %+v", st.Indexes)
+	}
+	if cols, _ := s.Columns(ctx, "main", "users"); len(cols) != 2 {
+		t.Errorf("table name matched case-sensitively: %+v", cols)
+	}
+	r, err := s.Structure(ctx, "main", "ref2")
+	if err != nil || strings.Join(r.ForeignKeys[0].RefColumns, ",") != "a,b" {
+		t.Errorf("fk to a composite key: %+v %v", r.ForeignKeys, err)
+	}
+	if cols, _ := s.Columns(ctx, "main", "noKey"); len(cols) != 2 || !cols[0].Rowid {
+		t.Errorf("trigger named like its table hid the rowid key: %+v", cols)
+	}
+}
+
+type failSink struct{ n int }
+
+func (f *failSink) Columns([]string) error { return nil }
+func (f *failSink) Row([]Value) error {
+	f.n++
+	if f.n > 1 {
+		return errors.New("disk full")
+	}
+	return nil
+}
+
+func TestSQLiteSinkError(t *testing.T) {
+	s := openSQLiteTest(t, sqliteFile(t, fixtureSQLite), false)
+	_, err := s.Stream(context.Background(), "SELECT * FROM logs", &failSink{})
+	if err == nil || errors.Is(err, ErrCancelled) || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("sink error reported as %v", err)
+	}
+}
+
+func TestSQLiteInfLiteral(t *testing.T) {
+	for v, want := range map[string]string{"+Inf": "9e999", "-Inf": "-9e999", "1.5": "1.5"} {
+		if got := SQLite.QuoteLiteral(Value{Raw: []byte(v), Kind: 'f'}); got != want {
+			t.Errorf("%s: %s", v, got)
+		}
+	}
+}
+
+func TestSQLiteTimeoutLostNotice(t *testing.T) {
+	p := sqliteFile(t, fixtureSQLite)
+	s := openSQLiteTest(t, p, false)
+	ctx := context.Background()
+	s.SetManualCommit(true)
+	if _, err := s.Run(ctx, "UPDATE logs SET n = 5 WHERE rowid = 1"); err != nil {
+		t.Fatal(err)
+	}
+	// An interrupted write makes SQLite roll the whole transaction back.
+	big := Statement{SQL: "INSERT INTO logs SELECT 'x', x FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT x FROM c)", Kind: ChangeInsert}
+	cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	err := s.ApplyInEditor(cctx, []Statement{big}, true)
+	cancel()
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if st := s.Tx(); st.Open || st.Lost == "" {
+		t.Errorf("transaction rolled back by SQLite without a notice: %+v", st)
 	}
 }

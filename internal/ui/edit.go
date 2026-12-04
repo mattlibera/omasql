@@ -218,6 +218,10 @@ func (m Model) reviewCommit() (Model, tea.Cmd, bool) {
 	if g.pending() == 0 {
 		return m.flashErr("nothing staged"), nil, true
 	}
+	if m.dialect() == db.SQLite && m.tx.Open {
+		// SQLite has one writer: the commit would wait busy_timeout, then fail.
+		return m.flashErr("the editor's transaction holds SQLite's write lock — commit (c) or roll back (D) it in the Query tab first"), nil, true
+	}
 	stmts, err := db.BuildChanges(m.dialect(), g.db, g.table, g.cols, g.changes())
 	if err != nil {
 		return m.showError(err), nil, true

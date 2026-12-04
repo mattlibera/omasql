@@ -234,6 +234,9 @@ func newShellCmd() *cobra.Command {
 			}
 			ctx := cmd.Context()
 			if c, err := findConnection(ctx, own[0]); err == nil && c.IsSQLite() {
+				if err := sqliteExists(c); err != nil {
+					return err
+				}
 				inv, err := sqliteShell(c, client, exec.LookPath, extra)
 				if err != nil {
 					return err
@@ -273,6 +276,9 @@ func newDumpCmd() *cobra.Command {
 				}
 				ctx := cmd.Context()
 				if c, err := findConnection(ctx, own[0]); err == nil && c.IsSQLite() {
+					if err := sqliteExists(c); err != nil {
+						return err
+					}
 					inv, err := sqliteDump(c, exec.LookPath, own[1:])
 					if err != nil {
 						return err

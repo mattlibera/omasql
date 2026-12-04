@@ -129,7 +129,7 @@ func TxPlan(d Dialect, stmts []string, open, manual bool) (commitsAt, noTxAt int
 		case EffBegin:
 			// MySQL's BEGIN commits an open transaction; SET autocommit = 0
 			// and Postgres's BEGIN (a warning) don't.
-			if open && d != Postgres && words(s)[0] != "SET" && commitsAt < 0 {
+			if open && d == MySQL && words(s)[0] != "SET" && commitsAt < 0 {
 				commitsAt = i
 			}
 			open = true

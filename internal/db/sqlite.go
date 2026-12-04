@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver" // registers "sqlite3"
+	"github.com/ncruces/go-sqlite3/driver" // also registers "sqlite3"
 
 	"github.com/mattlibera/omasql/internal/config"
 )
@@ -36,6 +36,12 @@ func (sqliteDialect) QuoteLiteral(v Value) string {
 		return "NULL"
 	case v.Binary:
 		return "X'" + hex.EncodeToString(v.Raw) + "'"
+	case v.Kind == 'f' && string(v.Raw) == "+Inf":
+		return "9e999" // SQLite's spelling of infinity
+	case v.Kind == 'f' && string(v.Raw) == "-Inf":
+		return "-9e999"
+	case v.Kind == 'f' && string(v.Raw) == "NaN":
+		return "NULL" // SQLite stores NaN as NULL
 	case v.Kind == 'i' || v.Kind == 'f':
 		return string(v.Raw)
 	}
@@ -71,7 +77,13 @@ func openSQLiteDB(ctx context.Context, path string, ro bool) (*sql.DB, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s isn't a file", path)
 	}
-	db, err := sql.Open("sqlite3", sqliteDSN(path, ro))
+	db, err := driver.Open(sqliteDSN(path, ro), func(c *sqlite3.Conn) error {
+		if ro {
+			// ATTACH could open the same file (or a new one) writable.
+			c.Limit(sqlite3.LIMIT_ATTACHED, 0)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +145,7 @@ func sqliteQuery(ctx context.Context, c *sql.Conn, q string, args []any,
 			return nil // only comments
 		}
 		defer stmt.Close()
-		if strings.TrimSpace(tail) != "" && !onlyComments(tail) {
+		if rest := strings.TrimLeft(tail, "; \t\r\n"); rest != "" && !onlyComments(rest) {
 			return ErrMultipleStatements
 		}
 		for i, a := range args {
@@ -313,7 +325,8 @@ func (s *Session) sqliteTables(ctx context.Context, schema string) ([]Table, err
 // real column takes the name).
 func (s *Session) sqliteColumns(ctx context.Context, schema, table string) ([]Column, error) {
 	var kind string
-	err := s.db.QueryRowContext(ctx, `SELECT type FROM `+SQLite.QuoteIdent(schema)+`.sqlite_schema WHERE name = ?`, table).Scan(&kind)
+	err := s.db.QueryRowContext(ctx, `SELECT type FROM `+SQLite.QuoteIdent(schema)+`.sqlite_schema
+		WHERE name = ? COLLATE NOCASE AND type IN ('table', 'view')`, table).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
