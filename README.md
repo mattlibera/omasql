@@ -33,8 +33,11 @@ The launcher entry opens omasql with `omarchy-launch-or-focus-tui`, so it reuses
 
 ```lua
 -- ~/.config/hypr/bindings.lua
-o.bind("SUPER + SHIFT + D", "Database", { tui = "omasql", focus = true })
+o.bind("SUPER + ALT + D", "Database", { tui = "omasql", focus = true })
+o.bind("SUPER + SHIFT + CTRL + D", "Database (new window)", { tui = "omasql" })
 ```
+
+The first focuses an open omasql or starts one; the second always opens another window, for keeping a second connection open (local next to production, say). The launcher entry has a "New window" action too, for launchers that show actions. Each window's title names its connection and database, environment first: `PRODUCTION · shop · laravel — omasql`. Under tmux, `set -g set-titles on` passes it to the terminal, and `#{pane_title}` shows it in your status line.
 
 ## Connections
 

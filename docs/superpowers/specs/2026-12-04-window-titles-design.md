@@ -37,8 +37,10 @@ works if the windows can be told apart and a second one can be opened.
   (`Exec=omarchy-launch-tui omasql`) for launchers that show actions
   (Omarchy's Quickshell menu currently doesn't).
 - README documents a second binding next to the existing one:
-  `o.bind("SUPER + SHIFT + ALT + D", "Database (new window)", { tui = "omasql" })`
-  (no `focus`, so always a new window), and that tmux shows the title via `#{pane_title}` /
+  `o.bind("SUPER + SHIFT + CTRL + D", "Database (new window)", { tui = "omasql" })`
+  (no `focus`, so always a new window); the existing suggestion moves from
+  `SUPER + SHIFT + D` (Omarchy's Docker binding when lazydocker is
+  installed) to `SUPER + ALT + D`, and that tmux shows the title via `#{pane_title}` /
   `set -g set-titles on`.
 
 ## Left to the builder

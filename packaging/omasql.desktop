@@ -9,3 +9,8 @@ Terminal=false
 Categories=Development;Database;
 Keywords=mysql;mariadb;postgres;postgresql;database;sql;
 StartupWMClass=org.omarchy.omasql
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Exec=omarchy-launch-tui omasql
