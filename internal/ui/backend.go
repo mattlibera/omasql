@@ -41,6 +41,12 @@ type Session interface {
 	Use(database string)
 	// Stream runs stmt and hands every row to sink (exports).
 	Stream(ctx context.Context, stmt string, sink db.RowSink) (db.Result, error)
+	// The editor connection's transaction (manual commit).
+	SetManualCommit(on bool)
+	Tx() db.TxState
+	Commit(ctx context.Context) (rolledBack bool, err error)
+	Rollback(ctx context.Context) error
+	TxAlive(ctx context.Context) error
 }
 
 type Backend interface {

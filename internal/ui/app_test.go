@@ -38,6 +38,57 @@ type fakeSession struct {
 	fks       map[string][]db.ForeignKey // per table; nil = the default fk_x
 	refs      map[string][]db.Reference  // per table
 	structs   int
+
+	manual    bool
+	manualSet []bool
+	tx        db.TxState
+	commits   int
+	rollbacks int
+	alive     int
+	dropTx    bool // the next TxAlive finds the connection gone
+}
+
+func (f *fakeSession) SetManualCommit(on bool) { f.manual = on; f.manualSet = append(f.manualSet, on) }
+func (f *fakeSession) Tx() db.TxState {
+	st := f.tx
+	f.tx.Lost = ""
+	return st
+}
+func (f *fakeSession) Commit(context.Context) (bool, error) {
+	f.commits++
+	rb := f.tx.Failed
+	f.tx = db.TxState{}
+	return rb, nil
+}
+func (f *fakeSession) Rollback(context.Context) error {
+	f.rollbacks++
+	f.tx = db.TxState{}
+	return nil
+}
+func (f *fakeSession) TxAlive(context.Context) error {
+	f.alive++
+	if f.dropTx && f.tx.Open {
+		f.tx = db.TxState{Lost: "the transaction was lost (connection closed by the server)"}
+	}
+	return nil
+}
+
+// trackTx mimics db.Session's transaction tracking for a statement that ran.
+func (f *fakeSession) trackTx(stmt string, affected int64, err error) {
+	switch eff := db.Effect(db.MySQL, stmt); {
+	case err != nil:
+	case eff == db.EffBegin:
+		f.tx = db.TxState{Open: true, Since: time.Now()}
+	case eff == db.EffEnd || eff == db.EffImplicitCommit:
+		f.tx = db.TxState{}
+	case eff == db.EffWrite:
+		if f.manual && !f.tx.Open {
+			f.tx = db.TxState{Open: true, Since: time.Now()}
+		}
+		if f.tx.Open {
+			f.tx.Writes = append(f.tx.Writes, db.TxWrite{SQL: stmt, Affected: affected})
+		}
+	}
 }
 
 func (f *fakeSession) Structure(_ context.Context, database, table string) (*db.Structure, error) {
@@ -78,7 +129,13 @@ func (f *fakeSession) ApplyChanges(_ context.Context, stmts []db.Statement) erro
 	return nil
 }
 
-func (f *fakeSession) Run(_ context.Context, stmt string) (db.Result, error) {
+func (f *fakeSession) Run(ctx context.Context, stmt string) (db.Result, error) {
+	r, err := f.run(ctx, stmt)
+	f.trackTx(stmt, r.Affected, err)
+	return r, err
+}
+
+func (f *fakeSession) run(_ context.Context, stmt string) (db.Result, error) {
 	f.ran = append(f.ran, stmt)
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(stmt)), "select") {
 		return db.Result{SQL: stmt, HasRows: true, Columns: []string{"n"}, Rows: [][]db.Value{{{Raw: []byte("42")}}}}, nil
@@ -245,7 +302,10 @@ type driver struct {
 	m Model
 }
 
-func init() { processTick = func(int) tea.Cmd { return nil } }
+func init() {
+	processTick = func(int) tea.Cmd { return nil }
+	txTick = func() tea.Cmd { return nil }
+}
 
 func newDriver(t *testing.T, be *fakeBackend) *driver {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

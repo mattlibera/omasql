@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/mattlibera/omasql/internal/db"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -25,6 +26,8 @@ func (m Model) busy() string {
 		return "switching read-only"
 	case m.exCancel != nil:
 		return "an export is running"
+	case m.txBusy:
+		return "the transaction is being committed or rolled back"
 	}
 	return ""
 }
@@ -144,6 +147,8 @@ func (m Model) onReadOnly(msg readOnlyMsg) (Model, tea.Cmd) {
 	old := m.sess
 	m.sess = msg.sess
 	old.Release()
+	m.tx = db.TxState{}
+	m.sess.SetManualCommit(m.manual)
 	c := *m.active
 	ro := msg.ro
 	c.ReadOnly = &ro

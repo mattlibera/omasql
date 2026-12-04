@@ -59,6 +59,8 @@ const (
 	modalConfirmDiscard
 	modalConfirmQuit
 	modalMenu
+	modalTxCommit
+	modalTxRollback
 )
 
 const previewDelay = 120 * time.Millisecond
@@ -153,6 +155,14 @@ type Model struct {
 	exCancel context.CancelFunc
 	mouse    bool
 	ex       exportState
+
+	// The editor's transaction (tx.go).
+	tx        db.TxState
+	manual    bool // manual commit on for this session
+	txTicking bool
+	txTicks   int
+	txBusy    bool                             // a commit/rollback is running
+	txAfter   func(Model) (tea.Model, tea.Cmd) // continues a guarded action once the transaction is closed
 }
 
 type pendingConnect struct {
@@ -405,6 +415,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case readOnlyMsg:
 		return m.onReadOnly(msg)
+
+	case txTickMsg:
+		return m.onTxTick()
+
+	case txAliveMsg:
+		return m.onTxAlive(msg)
+
+	case txDoneMsg:
+		return m.onTxDone(msg)
 
 	case exportDoneMsg:
 		return m.onExportDone(msg)
@@ -675,7 +694,7 @@ func (m Model) usesInput() bool {
 		return true
 	case modalConfirmWrites:
 		return m.writesTarget() != ""
-	case modalCommit:
+	case modalCommit, modalTxCommit:
 		return m.confirmTarget() != ""
 	case modalConfirmSQL:
 		return m.confirm != nil && m.confirm.target != ""
@@ -722,6 +741,8 @@ func (m Model) onConnected(msg connectedMsg) (tea.Model, tea.Cmd) {
 	c := msg.p.conn
 	m.active, m.sess, m.connecting = &c, msg.sess, ""
 	m.roOverride = false
+	m.tx, m.txAfter, m.manual = db.TxState{}, nil, c.UsesManualCommit()
+	m.sess.SetManualCommit(m.manual)
 	m.fks, m.refs, m.jumps, m.landing = nil, nil, nil, nil
 	m.database, m.tables = "", nil
 	m.tableList.setItems(nil)
@@ -946,6 +967,9 @@ func (m Model) act(a string) (tea.Model, tea.Cmd) {
 			return m.openMenu("Copy", m.copyItems()), nil
 		}
 	}
+	if m.focus == panelMain && m.mainTab == mainQuery && (a == "commit" || a == "discard") {
+		return m.txAction(a)
+	}
 	if m.focus == panelMain && a == "view_cell" && (m.mainTab == mainData || m.mainTab == mainQuery) {
 		return m.openPager()
 	}
@@ -1081,6 +1105,8 @@ func (m Model) universalAction(a string) (tea.Model, tea.Cmd) {
 		}
 	case "toggle_readonly":
 		return m.toggleReadOnly()
+	case "toggle_manual_commit":
+		return m.toggleManualCommit()
 	case "help":
 		m.modal, m.modalScroll = modalHelp, 0
 	case "log":
@@ -1456,6 +1482,10 @@ func (m Model) onModalKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.pagerKey(key)
 	case modalConfirmWrites:
 		return m.confirmWritesKey(k)
+	case modalTxCommit:
+		return m.txCommitKey(k)
+	case modalTxRollback:
+		return m.txRollbackKey(key)
 	case modalExportPath:
 		return m.exportPathKey(k)
 	case modalRecord:
@@ -1586,6 +1616,9 @@ func (m Model) headerLine() string {
 			badge += " · RO"
 		}
 		s += m.st.Muted.Render(" ─ ") + m.st.Badge(color, "● "+c.DisplayName()+" ["+badge+"]")
+		if tx := m.txBadge(); tx != "" {
+			s += " " + tx
+		}
 		if m.sess != nil {
 			info := m.sess.Info()
 			s += m.st.Muted.Render(" · " + info.Target + " · " + info.ServerVersion)
@@ -1747,7 +1780,11 @@ func (m Model) panelViewH(p, w, h int) string {
 		}
 		return box(m.st, title, lines, w, h, focused)
 	case panelMain:
-		title := "[0] " + m.tabTitle(mainTabNames, m.mainTab, focused)
+		names := append([]string(nil), mainTabNames...)
+		if m.manual {
+			names[mainQuery] += " · manual"
+		}
+		title := "[0] " + m.tabTitle(names, m.mainTab, focused)
 		if m.mainTab == mainProcesses {
 			title += m.processTitleSuffix()
 			return box(m.st, title, m.pl.g.lines(m.st, inner, ih, focused), w, h, focused)
@@ -1942,6 +1979,12 @@ func (m Model) overlay(screen string) string {
 		} else {
 			lines = append(lines, "Runs in one transaction. "+m.st.FooterKey.Render("y")+" commit · any other key cancels")
 		}
+	case modalTxCommit:
+		title = fmt.Sprintf("Commit transaction (%d writes)", len(m.tx.Writes))
+		lines = m.txCommitLines()
+	case modalTxRollback:
+		title = "Roll back"
+		lines = []string{fmt.Sprintf("roll back %d writes? (y/n)", len(m.tx.Writes))}
 	case modalConfirmDiscard:
 		title = "Discard"
 		lines = []string{fmt.Sprintf("Discard %d staged changes on %s? (y/n)", m.grid.pending(), m.grid.table)}
@@ -1954,7 +1997,7 @@ func (m Model) overlay(screen string) string {
 		lines = m.logLines()
 	}
 	maxH := max(1, m.h-6)
-	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog || m.modal == modalCommit) && len(lines) > maxH {
+	if (m.modal == modalHelp || m.modal == modalRecord || m.modal == modalLog || m.modal == modalCommit || m.modal == modalTxCommit) && len(lines) > maxH {
 		s := min(m.modalScroll, len(lines)-maxH)
 		lines = lines[s : s+maxH]
 	}

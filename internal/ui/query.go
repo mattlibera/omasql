@@ -47,10 +47,12 @@ type pendingRun struct {
 }
 
 type queryDoneMsg struct {
+	sess    Session
 	seq     int
 	sql     string
 	results []db.Result
 	err     error
+	tx      db.TxState
 }
 
 type schemaMsg struct {
@@ -235,13 +237,17 @@ func (m Model) execRun(sql string, all bool) (Model, tea.Cmd) {
 			e.Err = err.Error()
 		}
 		_ = store.AppendHistory(connID, e)
-		return queryDoneMsg{seq: seq, sql: sql, results: results, err: err}
+		return queryDoneMsg{sess: sess, seq: seq, sql: sql, results: results, err: err, tx: sess.Tx()}
 	}
 }
 
 func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
+	var txCmd tea.Cmd
+	if msg.sess != nil && msg.sess == m.sess {
+		m, txCmd = m.applyTx(msg.tx)
+	}
 	if msg.seq != m.q.runSeq {
-		return m, nil
+		return m, txCmd
 	}
 	m.q.running, m.q.cancel = false, nil
 	notifyCmd := m.notifyDone(msg, time.Since(m.q.startedAt))
@@ -259,7 +265,7 @@ func (m Model) onQueryDone(msg queryDoneMsg) (Model, tea.Cmd) {
 	default:
 		m.showResult(len(msg.results) - 1)
 	}
-	return m, tea.Batch(m.loadLists(), notifyCmd)
+	return m, tea.Batch(m.loadLists(), notifyCmd, txCmd)
 }
 
 // showResult displays result i of the last run.
@@ -360,7 +366,7 @@ func (m Model) saveQuery(name string) tea.Cmd {
 var editorUniversal = map[string]bool{
 	"help": true, "prev_tab": true, "next_tab": true, "command": true, "log": true,
 	"screen_next": true, "screen_prev": true, "focus_1": true, "focus_2": true, "focus_3": true,
-	"toggle_readonly": true,
+	"toggle_readonly": true, "toggle_manual_commit": true,
 }
 
 func (m Model) onEditorKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {

@@ -59,6 +59,7 @@ func Defaults() Keymap {
 			b("next_tab", "next tab", "]"),
 			b("command", "run a SQL one-liner", ":"),
 			b("toggle_readonly", "toggle read-only for this session", "W"),
+			b("toggle_manual_commit", "toggle manual commit for the editor (this session)", "ctrl+t"),
 			b("log", "command log", "@"),
 		},
 		Connections: {
