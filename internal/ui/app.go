@@ -1539,6 +1539,9 @@ func (m Model) View() tea.View {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
 	v.WindowTitle = "omasql"
+	if m.sess != nil {
+		v.WindowTitle = windowTitle(m.active, m.database)
+	}
 	return v
 }
 
