@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -96,7 +95,7 @@ func (s *Session) conn(ctx context.Context, pin bool) (c *sql.Conn, id int64, re
 	return c, id, func(err error) {
 		// A broken connection is replaced next time (any open transaction
 		// is gone with it, as in any client).
-		if err != nil && (errors.Is(err, driver.ErrBadConn) || errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, sql.ErrConnDone)) {
+		if err != nil && isBadConn(err) && s.pinned != nil {
 			s.pinned.Close()
 			s.pinned = nil
 		}
@@ -129,11 +128,41 @@ func (s *Session) run(ctx context.Context, stmt string, sink RowSink, pin bool) 
 		return Result{}, err
 	}
 	defer func() { release(err) }()
+	skipUse := false
+	if pin {
+		eff := Effect(s.info.DialectOf(), stmt)
+		open, failed := s.txPeek()
+		autoBegun := false
+		if s.manual.Load() && !open && eff == EffWrite {
+			_, berr := conn.ExecContext(ctx, "BEGIN")
+			s.log.add("BEGIN", 0, berr)
+			if berr != nil {
+				return Result{}, berr
+			}
+			autoBegun = true
+			s.txSet(true, false, "")
+		}
+		defer func() {
+			if autoBegun && err != nil && !isBadConn(err) {
+				_, rerr := conn.ExecContext(context.Background(), "ROLLBACK")
+				s.log.add("ROLLBACK", 0, rerr)
+				s.txSet(false, false, "")
+				return
+			}
+			if s.afterStmt(conn, eff, stmt, res.Affected, err) && s.pinned != nil {
+				discard(s.pinned)
+				s.pinned = nil
+			}
+		}()
+		// Postgres refuses everything in a failed transaction, the
+		// search_path too; let the statement itself say so.
+		skipUse = failed
+	}
 	killSQL := "KILL QUERY %d"
 	if s.isPG() {
 		killSQL = "SELECT pg_cancel_backend(%d)"
 	}
-	if use := s.useSQL(); use != "" {
+	if use := s.useSQL(); use != "" && !skipUse {
 		if _, err := conn.ExecContext(ctx, use); err != nil {
 			return Result{}, err
 		}

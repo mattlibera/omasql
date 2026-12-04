@@ -1,5 +1,17 @@
 package db
 
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
 // TxEffect is what a statement does to the editor connection's transaction.
 type TxEffect int
 
@@ -125,4 +137,194 @@ func TxPlan(d Dialect, stmts []string, open, manual bool) (commitsAt, noTxAt int
 		}
 	}
 	return commitsAt, noTxAt
+}
+
+// TxWrite is a write run inside the editor's transaction.
+type TxWrite struct {
+	SQL      string
+	Affected int64
+}
+
+// TxState is the editor connection's transaction, as last seen.
+type TxState struct {
+	Open, Failed bool // Failed: Postgres refuses everything until ROLLBACK
+	Since        time.Time
+	Writes       []TxWrite
+	// Lost says why an open transaction ended without omasql committing or
+	// rolling it back (connection closed, deadlock). Reported once by Tx.
+	Lost string
+}
+
+const lostClosed = "the transaction was lost (connection closed by the server)"
+
+// SetManualCommit makes editor statements that write start a transaction
+// (BEGIN) when none is open.
+func (s *Session) SetManualCommit(on bool) { s.manual.Store(on) }
+
+// Tx returns the editor transaction's state, clearing Lost.
+func (s *Session) Tx() TxState {
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+	st := s.tx
+	st.Writes = append([]TxWrite(nil), s.tx.Writes...)
+	s.tx.Lost = ""
+	return st
+}
+
+func (s *Session) txPeek() (open, failed bool) {
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+	return s.tx.Open, s.tx.Failed
+}
+
+// txSet moves to open/closed; opening from closed starts a fresh record.
+func (s *Session) txSet(open, failed bool, lost string) {
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+	if open && !s.tx.Open {
+		s.tx = TxState{Open: true, Since: time.Now()}
+	}
+	if !open {
+		if !s.tx.Open {
+			lost = ""
+		}
+		s.tx = TxState{Lost: lost}
+		return
+	}
+	s.tx.Failed = failed
+}
+
+func (s *Session) txRecord(stmt string, affected int64) {
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+	if s.tx.Open {
+		s.tx.Writes = append(s.tx.Writes, TxWrite{SQL: strings.TrimSpace(stmt), Affected: affected})
+	}
+}
+
+// Commit commits the editor transaction. rolledBack: it had failed
+// (Postgres), so the server rolled it back instead.
+func (s *Session) Commit(ctx context.Context) (rolledBack bool, err error) {
+	_, failed := s.txPeek()
+	_, err = s.Run(ctx, "COMMIT")
+	return failed && err == nil, err
+}
+
+// Rollback rolls the editor transaction back.
+func (s *Session) Rollback(ctx context.Context) error {
+	_, err := s.Run(ctx, "ROLLBACK")
+	return err
+}
+
+// TxAlive checks, on a pooled connection, that the editor's connection
+// still exists while a transaction is open, and marks the transaction lost
+// when it doesn't. It never touches the editor's connection, so it doesn't
+// keep an idle transaction (or its locks) alive. While a statement runs it
+// does nothing.
+func (s *Session) TxAlive(ctx context.Context) error {
+	if open, _ := s.txPeek(); !open {
+		return nil
+	}
+	if !s.pinMu.TryLock() {
+		return nil
+	}
+	defer s.pinMu.Unlock()
+	if s.pinned == nil {
+		s.txSet(false, false, lostClosed)
+		return nil
+	}
+	q := "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ? AND COMMAND <> 'Killed'"
+	if s.isPG() {
+		q = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1"
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, q, s.pinnedID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		discard(s.pinned)
+		s.pinned = nil
+		s.txSet(false, false, lostClosed)
+	}
+	return nil
+}
+
+// discard closes c's server connection instead of returning it to the
+// pool (sql.Conn.Close would hand a dead or mid-transaction connection to
+// the next pooled query).
+func discard(c *sql.Conn) {
+	c.Raw(func(any) error { return driver.ErrBadConn })
+	c.Close()
+}
+
+func isBadConn(err error) bool {
+	return errors.Is(err, driver.ErrBadConn) || errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, sql.ErrConnDone)
+}
+
+// afterStmt updates the transaction state after stmt ran on the editor's
+// connection c, and reports whether c is broken.
+func (s *Session) afterStmt(c *sql.Conn, eff TxEffect, stmt string, affected int64, err error) (broken bool) {
+	if s.isPG() {
+		var status byte
+		closed := false
+		c.Raw(func(dc any) error {
+			if sc, ok := dc.(*stdlib.Conn); ok {
+				pc := sc.Conn().PgConn()
+				status, closed = pc.TxStatus(), pc.IsClosed()
+			}
+			return nil
+		})
+		if closed || isBadConn(err) {
+			s.txSet(false, false, lostClosed)
+			return true
+		}
+		switch status {
+		case 'T':
+			s.txSet(true, false, "")
+		case 'E':
+			s.txSet(true, true, "")
+		default:
+			s.txSet(false, false, "")
+		}
+		if err == nil && eff == EffWrite {
+			s.txRecord(stmt, affected)
+		}
+		return false
+	}
+	if isBadConn(err) {
+		s.txSet(false, false, lostClosed)
+		s.autocommitOff = false
+		return true
+	}
+	var me *mysql.MySQLError
+	if errors.As(err, &me) && me.Number == 1213 {
+		s.txSet(false, false, "deadlock — the server rolled the transaction back")
+		if s.autocommitOff {
+			s.txSet(true, false, "")
+		}
+		return false
+	}
+	if err != nil {
+		return false
+	}
+	switch eff {
+	case EffBegin:
+		if words(stmt)[0] == "SET" {
+			s.autocommitOff = true
+		} else {
+			s.txSet(false, false, "") // BEGIN commits an open transaction
+		}
+		s.txSet(true, false, "")
+	case EffEnd, EffImplicitCommit:
+		if eff == EffImplicitCommit && words(stmt)[0] == "SET" {
+			s.autocommitOff = false
+		}
+		s.txSet(false, false, "")
+		if s.autocommitOff {
+			s.txSet(true, false, "")
+		}
+	case EffWrite:
+		s.txRecord(stmt, affected)
+	}
+	return false
 }

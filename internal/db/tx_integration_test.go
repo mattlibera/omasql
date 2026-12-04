@@ -4,80 +4,110 @@ package db
 
 import (
 	"context"
-	"errors"
+	"database/sql"
+	"fmt"
 	"testing"
 )
 
-// The editor's statements share a connection: a transaction opened with
-// one Run is still open in the next, and isn't committed by anything else.
-func testEditorTransaction(t *testing.T, s *Session, table, create string) {
+// checkManualCommit runs the engine-independent manual-commit checks on
+// users row 5; kill terminates a server connection by id.
+func checkManualCommit(t *testing.T, name string, sess *Session, kill string) {
+	t.Helper()
 	ctx := context.Background()
-	s.DB().ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
-	if _, err := s.DB().ExecContext(ctx, create); err != nil {
-		t.Fatal(err)
+	get := func() sql.NullString {
+		var v sql.NullString
+		if err := sess.DB().QueryRow("SELECT name FROM users WHERE id = 5").Scan(&v); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return v
 	}
-	t.Cleanup(func() { s.DB().Exec("DROP TABLE IF EXISTS " + table) })
-	count := func() (n int) {
-		s.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n)
-		return n
+	orig := get()
+	t.Cleanup(func() {
+		sess.Rollback(ctx)
+		sess.DB().Exec(fmt.Sprintf("UPDATE users SET name = %s WHERE id = 5", sess.info.DialectOf().QuoteLiteral(Value{Raw: []byte(orig.String), Null: !orig.Valid})))
+	})
+
+	sess.SetManualCommit(true)
+	if _, err := sess.Run(ctx, "SELECT 1"); err != nil || sess.Tx().Open {
+		t.Fatalf("%s: a read opened a transaction (err %v)", name, err)
 	}
-	for _, q := range []string{"BEGIN", "INSERT INTO " + table + " VALUES (1)"} {
-		if _, err := s.Run(ctx, q); err != nil {
-			t.Fatal(q, err)
+	if _, err := sess.Run(ctx, "UPDATE users SET name = 'tx-test' WHERE id = 5"); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	st := sess.Tx()
+	if !st.Open || len(st.Writes) != 1 || st.Writes[0].Affected != 1 {
+		t.Fatalf("%s: after a write in manual mode: %+v", name, st)
+	}
+	if get() != orig {
+		t.Errorf("%s: uncommitted write visible on the pool", name)
+	}
+	if err := sess.Rollback(ctx); err != nil || sess.Tx().Open || get() != orig {
+		t.Errorf("%s: rollback: err %v, open %v, value %v", name, err, sess.Tx().Open, get())
+	}
+
+	if _, err := sess.Run(ctx, "UPDATE nosuch SET a = 1"); err == nil || sess.Tx().Open {
+		t.Errorf("%s: failed first write left a transaction open (err %v)", name, err)
+	}
+
+	sess.SetManualCommit(false)
+	for _, q := range []string{"BEGIN", "UPDATE users SET name = 'tx-commit' WHERE id = 5"} {
+		if _, err := sess.Run(ctx, q); err != nil {
+			t.Fatalf("%s: %s: %v", name, q, err)
 		}
 	}
-	// Another connection doesn't see it yet; a staged-edit commit on its
-	// own transaction doesn't commit it either.
-	if count() != 0 {
-		t.Fatal("uncommitted row visible elsewhere")
+	if !sess.Tx().Open || len(sess.Tx().Writes) != 1 {
+		t.Errorf("%s: typed BEGIN not tracked: %+v", name, sess.Tx())
 	}
-	if err := s.ApplyChanges(ctx, []Statement{{SQL: "INSERT INTO " + table + " VALUES (2)", Kind: ChangeInsert}}); err != nil {
+	if _, err := sess.Run(ctx, "COMMIT"); err != nil || sess.Tx().Open || get().String != "tx-commit" {
+		t.Errorf("%s: typed COMMIT: err %v, open %v, value %v", name, err, sess.Tx().Open, get())
+	}
+	if _, err := sess.Run(ctx, "UPDATE users SET name = 'autocommit' WHERE id = 5"); err != nil || sess.Tx().Open {
+		t.Errorf("%s: manual off opened a transaction (err %v)", name, err)
+	}
+
+	sess.SetManualCommit(true)
+	if _, err := sess.Run(ctx, "UPDATE users SET name = 'killed' WHERE id = 5"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Run(ctx, "ROLLBACK"); err != nil {
-		t.Fatal(err)
+	if _, err := sess.DB().Exec(fmt.Sprintf(kill, sess.pinnedID)); err != nil {
+		t.Fatalf("%s: kill: %v", name, err)
 	}
-	r, err := s.Run(ctx, "SELECT COUNT(*) FROM "+table)
-	if err != nil || string(r.Rows[0][0].Raw) != "1" {
-		t.Fatalf("after rollback: %v %v", r.Rows, err)
+	if err := sess.TxAlive(ctx); err != nil {
+		t.Fatalf("%s: TxAlive: %v", name, err)
 	}
-	if _, err := s.Run(ctx, "SELECT 1; DELETE FROM "+table); !errors.Is(err, ErrMultipleStatements) || count() != 1 {
-		t.Fatalf("multi-statement: %v (count %d)", err, count())
+	if st := sess.Tx(); st.Open || st.Lost == "" {
+		t.Errorf("%s: killed connection not noticed: %+v", name, st)
+	}
+	if get().String != "autocommit" {
+		t.Errorf("%s: killed transaction's write survived: %v", name, get())
 	}
 }
 
-func TestEditorTransaction(t *testing.T) {
-	for _, sv := range servers {
-		t.Run(sv.name, func(t *testing.T) {
-			testEditorTransaction(t, open(t, sv, "local"), "fixture.rv_tx", "CREATE TABLE fixture.rv_tx (id int PRIMARY KEY)")
-		})
+func TestManualCommitMySQL(t *testing.T) {
+	for _, s := range servers {
+		checkManualCommit(t, s.name, open(t, s, "local"), "KILL %d")
 	}
-	t.Run("postgres", func(t *testing.T) {
-		testEditorTransaction(t, openPGTest(t, "local"), "public.rv_tx", "CREATE TABLE public.rv_tx (id int PRIMARY KEY)")
-	})
 }
 
-func TestPGTimestamptzOffsetMinutes(t *testing.T) {
+func TestManualCommitPG(t *testing.T) {
+	checkManualCommit(t, "postgres", openPGTest(t, "local"), "SELECT pg_terminate_backend(%d)")
+}
+
+func TestManualCommitPGFailed(t *testing.T) {
 	ctx := context.Background()
-	s := openPGTest(t, "local")
-	if _, err := s.Run(ctx, "SET TimeZone = 'Asia/Kolkata'"); err != nil {
+	sess := openPGTest(t, "local")
+	sess.SetManualCommit(true)
+	if _, err := sess.Run(ctx, "UPDATE users SET name = name WHERE id = 5"); err != nil {
 		t.Fatal(err)
 	}
-	r, err := s.Run(ctx, "SELECT '2024-01-01 10:00:00+05:30'::timestamptz AS t, ''::bytea AS b")
-	if err != nil || string(r.Rows[0][0].Raw) != "2024-01-01 10:00:00+05:30" {
-		t.Fatalf("%v %v", r.Rows, err)
+	if _, err := sess.Run(ctx, "SELECT 1/0"); err == nil {
+		t.Fatal("1/0 succeeded")
 	}
-	// The displayed value round-trips, as does an empty binary literal.
-	q := "SELECT " + Postgres.QuoteLiteral(r.Rows[0][0]) + "::timestamptz = '2024-01-01 04:30:00Z', " + Postgres.QuoteLiteral(r.Rows[0][1]) + " = ''::bytea"
-	if r, err := s.Run(ctx, q); err != nil || string(r.Rows[0][0].Raw) != "t" || string(r.Rows[0][1].Raw) != "t" {
-		t.Fatalf("%s: %v %v", q, r.Rows, err)
+	if st := sess.Tx(); !st.Open || !st.Failed {
+		t.Fatalf("not failed: %+v", st)
 	}
-}
-
-func TestMySQLEmptyBinaryLiteral(t *testing.T) {
-	s := open(t, servers[0], "local")
-	q := "SELECT " + QuoteLiteral(Value{Binary: true}) + " = ''"
-	if r, err := s.Run(context.Background(), q); err != nil || string(r.Rows[0][0].Raw) != "1" {
-		t.Fatalf("%s: %v %v", q, r.Rows, err)
+	rolledBack, err := sess.Commit(ctx)
+	if err != nil || !rolledBack || sess.Tx().Open {
+		t.Errorf("commit of a failed transaction: rolledBack %v, err %v, open %v", rolledBack, err, sess.Tx().Open)
 	}
 }

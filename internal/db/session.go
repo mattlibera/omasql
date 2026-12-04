@@ -158,6 +158,12 @@ type Session struct {
 	pinMu    sync.Mutex
 	pinned   *sql.Conn
 	pinnedID int64
+
+	// The editor connection's transaction (tx.go).
+	manual        atomic.Bool
+	txMu          sync.Mutex
+	tx            TxState
+	autocommitOff bool // MySQL SET autocommit = 0 on the editor connection (under pinMu)
 }
 
 // Use sets the database (the schema, on Postgres) that statements run with
@@ -284,9 +290,11 @@ func (s *Session) unpin() {
 	s.pinMu.Lock()
 	defer s.pinMu.Unlock()
 	if s.pinned != nil {
-		s.pinned.Close()
+		discard(s.pinned) // an open transaction must not reach the pool
 		s.pinned = nil
 	}
+	s.autocommitOff = false
+	s.txSet(false, false, "")
 }
 
 func (s *Session) Info() Info { return s.info }
