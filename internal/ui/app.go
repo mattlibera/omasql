@@ -127,15 +127,15 @@ type Model struct {
 	confirmDel *store.SavedQuery
 	schema     *schemaInfo
 
-	flash       string // one-shot footer message, cleared on the next key
-	editTarget  cellTarget
-	commitStmts []db.Statement
+	flash        string // one-shot footer message, cleared on the next key
+	editTarget   cellTarget
+	commitStmts  []db.Statement
 	commitResult bool // commitStmts are query-result edits
 	commitJoins  bool // …that join the editor's transaction
-	committing  bool
-	menuTitle   string
-	menuItems   []menuItem
-	menuList    listPanel
+	committing   bool
+	menuTitle    string
+	menuItems    []menuItem
+	menuList     listPanel
 
 	modal       modalKind
 	modalText   string

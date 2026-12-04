@@ -52,7 +52,7 @@ same rows again in the Data tab with a filter.
   (e.g. `joins can't be edited — open the table from [2]`).
 - Unqualified table names resolve against the database (schema) selected
   when the statement ran.
-- Editable: edit cell (`enter`/`e`), set NULL, delete rows (`dd`, `d` on a
+- Editable: edit cell (`i`, `e` for $EDITOR), set NULL, delete rows (`dd`, `d` on a
   selection), undo/redo. Read-only columns flash `<col> isn't a column of
   <table> — read-only`. `o`/`O` flash that rows are added from the Data tab.
 - `c` / `D` in the results pane act on staged result edits first; with none
